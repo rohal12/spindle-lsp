@@ -1,4 +1,4 @@
-import { builtinMacros, indexStrictCodeEnds, isBlockMacro, type LinkToken } from '@rohal12/spindle/tooling';
+import { builtinMacros, indexStrictCodeEnds, isBlockMacro, pieceOffset, type LinkToken } from '@rohal12/spindle/tooling';
 import type { Passage, Range } from '../types.js';
 import { bracketLinkMismatch, type LinkRead } from './link-runtime.js';
 import { PassageIndex } from '../workspace/passage-index.js';
@@ -98,7 +98,7 @@ export type LiteralInterpolationPlace = 'link-target' | 'link-macro-passage';
 export interface LiteralLinkInterpolation {
   /** The block, braces included. */
   range: Range;
-  /** The block's text, e.g. `{$item}`. */
+  /** The block's source spelling, e.g. `{$item}`. */
   block: string;
   place: LiteralInterpolationPlace;
 }
@@ -114,15 +114,21 @@ export function findLiteralLinkInterpolations(text: string | DocumentMarkup): Li
   const found: LiteralLinkInterpolation[] = [];
   for (const ref of documentPassageRefs(markupOfText(text))) {
     if (ref.macro !== 'link' || ref.form === 'text') continue;
-    const written = ref.passage.content.slice(ref.start, ref.end);
+    const piece = ref.passage.pieces[ref.piece];
+    if (piece.kind !== 'passage') continue;
+    const name = piece.name;
     let endAt: ReturnType<typeof indexStrictCodeEnds> | undefined;
-    for (let i = 0; i < written.length; i++) {
-      if (written[i] !== '{' || !/^\{[$_@%]\w/.test(written.slice(i, i + 3))) continue;
-      const close = (endAt ??= indexStrictCodeEnds(written))(i + 1);
+    for (let i = 0; i < name.length; i++) {
+      if (name[i] !== '{' || !/^\{[$_@%]\w/.test(name.slice(i, i + 3))) continue;
+      const close = (endAt ??= indexStrictCodeEnds(name))(i + 1);
       if (close === -1) continue;
+      // Tooling composes JavaScript escapes and enclosing label maps, including
+      // the end boundary; the whole-argument offset still includes its quotes.
+      const start = pieceOffset(piece, i);
+      const end = pieceOffset(piece, close + 1);
       found.push({
-        range: ref.passage.range(ref.start + i, ref.start + close + 1),
-        block: written.slice(i, close + 1),
+        range: ref.passage.range(start, end),
+        block: ref.passage.content.slice(start, end),
         place: ref.form === 'bracket' ? 'link-target' : 'link-macro-passage',
       });
       i = close;
