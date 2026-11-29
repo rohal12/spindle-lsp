@@ -3,7 +3,7 @@ import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { readStoryData } from '../core/workspace/story-data.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
-import { lexJs, parseBoundVariable, parseDeclarations, passagePieces, pieceOffset, type Piece, type BoundVariable } from '@rohal12/spindle/tooling';
+import { lexJs, parseBoundVariable, parseCode, parseDeclarations, passagePieces, pieceOffset, type Piece, type BoundVariable } from '@rohal12/spindle/tooling';
 import { collectVariableReferences } from '../core/parsing/executable-refs.js';
 import { sourceView, viewIndex } from '../core/markup/source-view.js';
 import { positionToOffset, splitLines } from '../core/text.js';
@@ -157,6 +157,7 @@ export function computeRename(
       // Input bindings supply editable roots; code references retain their
       // sigil and any property path. Read each passage's binding spans once.
       const bindings = new Map<PassageMarkup, Map<number, BoundVariable>>();
+      const shorthands = new Map<PassageMarkup, Map<number, number>>();
       for (const ref of refs) {
         const doc = workspace.markup.get(ref.uri)!;
         const passage = doc.passageAt(ref.range.start)!;
@@ -166,6 +167,7 @@ export function computeRename(
         if (!byStart) {
           byStart = new Map(collectVariableReferences(passage).flatMap(ref => ref.binding ? [[ref.start, ref.binding] as const] : []));
           bindings.set(passage, byStart);
+          shorthands.set(passage, shorthandSpans(passage));
         }
         const binding = byStart.get(start);
         if (binding && binding.end === end) {
@@ -177,6 +179,13 @@ export function computeRename(
             catch { spelling = `$${spelling}`; }
           }
           addEdit(ref.uri, passage.range(binding.nameStart, binding.nameEnd), spelling);
+          continue;
+        }
+        if (shorthands.get(passage)?.get(start) === end) {
+          // Spindle emits the decoded, unsigilled name as the property key.
+          // Keep that key for both object literals and destructuring targets.
+          const spelling = `${symbol.name}: ${symbol.sigil}${bareName}`;
+          addEdit(ref.uri, ref.range, encodeEnclosingMarkup(passage, start, end, spelling));
           continue;
         }
         const view = sourceView(passage, start, end);
@@ -227,6 +236,22 @@ export function computeRename(
   }
 
   return edits;
+}
+
+/** Public parser attribution, indexed once per passage in source coordinates. */
+function shorthandSpans(passage: PassageMarkup): Map<number, number> {
+  const spans = new Map<number, number>();
+  for (const piece of passage.pieces) {
+    if (piece.kind !== 'code') continue;
+    try {
+      for (const ref of parseCode(piece.code, piece.goal).refs) {
+        if (ref.shorthand) spans.set(pieceOffset(piece, ref.start), pieceOffset(piece, ref.end));
+      }
+    } catch {
+      // Malformed code has no authoritative shorthand attribution.
+    }
+  }
+  return spans;
 }
 
 /** Preserve the compiler's explicit StoryData start, or its implicit Start. */
