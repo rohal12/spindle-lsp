@@ -33,6 +33,22 @@ for (const eol of ['\n', '\r\n']) {
       }
     },
   );
+
+  it.each(['', 'script', 'stylesheet', 'script stylesheet'])(
+    `preserves legacy StorySettings metadata ahead of %s tags, EOL ${JSON.stringify(eol)} (#210)`, async tags => {
+      const ifid = 'ABCDEFAA-BBBB-4444-AAAA-EEEEEEEEEEEE';
+      const source = `:: StoryTitle\nGame\n:: StoryVariables\n:: Start\nHi\n:: StoryS\\ettings${tags ? ` [${tags}]` : ''}\nifid: ${ifid}\n`.replaceAll('\n', eol);
+      const range = { start: { line: 0, character: 0 }, end: { line: 7, character: 0 } };
+      for (const output of [await formatDocument(source), await formatRange(source, range)]) {
+        const builder = new StoryBuilder();
+        const diagnostics: Parameters<StoryBuilder['add']>[1] = [];
+        for (const passage of parseTwee(output).passages) builder.add(passage, diagnostics);
+        expect(diagnostics.filter(d => d.level === 'error')).toEqual([]);
+        expect(builder.build().legacyIFID).toBe(ifid);
+        expect(output).toBe(source);
+      }
+    },
+  );
 }
 
 for (const sigil of ['$', '%']) {

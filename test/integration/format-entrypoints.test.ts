@@ -7,13 +7,13 @@ import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { parseTwee, StoryBuilder } from '@rohal12/twee-ts';
+import { compile, parseTwee, StoryBuilder } from '@rohal12/twee-ts';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { tokenize } from '../helpers/tooling.js';
@@ -63,55 +63,70 @@ function expectFormatted(source: string, output: string, eol: string): void {
   expect(output.startsWith(`:: Start${eol}`)).toBe(true);
 }
 
-it.each(['cli', 'mcp', 'lsp'])('preserves tagged compiler metadata through %s formatting (#210)', async entrypoint => {
-  const source = ':: StoryTitle [script]\nGame\n:: StoryData [stylesheet]\n{"format":"Spindle"}\n:: Code [script]\nconst   x=1\n:: Start\nHi\n';
-  const file = join(directory, 'story.tw');
-  const uri = pathToFileURL(file).href;
-  writeFileSync(file, source);
-  let output: string;
-  if (entrypoint === 'cli') {
-    const result = spawnSync(process.execPath, [dist.executable, 'format', file], { cwd: directory, encoding: 'utf8' });
-    expect(result.status, result.stderr).toBe(0);
-    output = readFileSync(file, 'utf8');
-  } else if (entrypoint === 'mcp') {
-    const client = new Client({ name: 'test', version: '0' });
-    await client.connect(new StdioClientTransport({
-      command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory,
-      env: { ...process.env } as Record<string, string>, stderr: 'ignore',
-    }));
-    try {
-      const response = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
-      expect(response.isError).not.toBe(true);
+it.each(['cli', 'mcp', 'lsp'].flatMap(entrypoint => [false, true].map(legacy => ({ entrypoint, legacy }))))(
+  'preserves tagged compiler metadata through $entrypoint formatting (legacy=$legacy, #210)', async ({ entrypoint, legacy }) => {
+    const ifid = 'ABCDEFAA-BBBB-4444-AAAA-EEEEEEEEEEEE';
+    const source = ':: StoryTitle [script]\nGame\n'
+      + (legacy ? `:: StorySettings [script]\nifid: ${ifid}\n` : `:: StoryData [stylesheet]\n{"format":"Spindle","ifid":"${ifid}"}\n`)
+      + ':: StoryVariables\n:: Code [script]\nconst   x=1\n:: Start\nHi\n';
+    const file = join(directory, 'story.tw');
+    const uri = pathToFileURL(file).href;
+    writeFileSync(file, source);
+    let output: string;
+    if (entrypoint === 'cli') {
+      const result = spawnSync(process.execPath, [dist.executable, 'format', file], { cwd: directory, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
       output = readFileSync(file, 'utf8');
-    } finally { await client.close(); }
-  } else {
-    const proc = spawn(process.execPath, [dist.executable], { cwd: directory, stdio: ['pipe', 'pipe', 'pipe'] });
-    proc.stderr.resume();
-    const conn = createMessageConnection(new StreamMessageReader(proc.stdout), new StreamMessageWriter(proc.stdin));
-    conn.onRequest(() => null);
-    conn.listen();
-    try {
-      await conn.sendRequest('initialize', { processId: process.pid, rootUri: pathToFileURL(directory).href, capabilities: {} });
-      await conn.sendNotification('initialized', {});
-      await conn.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: 'twee', version: 1, text: source } });
-      const edits = await conn.sendRequest('textDocument/formatting', {
-        textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
-      });
-      output = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, source), edits as never);
-    } finally {
-      try { await conn.sendRequest('shutdown'); await conn.sendNotification('exit'); } catch { /* gone */ }
-      conn.dispose();
-      proc.kill();
+    } else if (entrypoint === 'mcp') {
+      const client = new Client({ name: 'test', version: '0' });
+      await client.connect(new StdioClientTransport({
+        command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory,
+        env: { ...process.env } as Record<string, string>, stderr: 'ignore',
+      }));
+      try {
+        const response = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
+        expect(response.isError).not.toBe(true);
+        output = readFileSync(file, 'utf8');
+      } finally { await client.close(); }
+    } else {
+      const proc = spawn(process.execPath, [dist.executable], { cwd: directory, stdio: ['pipe', 'pipe', 'pipe'] });
+      proc.stderr.resume();
+      const conn = createMessageConnection(new StreamMessageReader(proc.stdout), new StreamMessageWriter(proc.stdin));
+      conn.onRequest(() => null);
+      conn.listen();
+      try {
+        await conn.sendRequest('initialize', { processId: process.pid, rootUri: pathToFileURL(directory).href, capabilities: {} });
+        await conn.sendNotification('initialized', {});
+        await conn.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: 'twee', version: 1, text: source } });
+        const edits = await conn.sendRequest('textDocument/formatting', {
+          textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+        });
+        output = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, source), edits as never);
+      } finally {
+        try { await conn.sendRequest('shutdown'); await conn.sendNotification('exit'); } catch { /* gone */ }
+        conn.dispose();
+        proc.kill();
+      }
     }
-  }
-  const builder = new StoryBuilder();
-  const diagnostics: Parameters<StoryBuilder['add']>[1] = [];
-  for (const passage of parseTwee(output).passages) builder.add(passage, diagnostics);
-  expect(diagnostics.filter(d => d.level === 'error')).toEqual([]);
-  expect(builder.build().name).toBe('Game');
-  expect(builder.build().twine2.format).toBe('Spindle');
-  expect(output).toContain(':: Code [script]\nconst x = 1;\n');
-});
+    const builder = new StoryBuilder();
+    const diagnostics: Parameters<StoryBuilder['add']>[1] = [];
+    for (const passage of parseTwee(output).passages) builder.add(passage, diagnostics);
+    expect(diagnostics.filter(d => d.level === 'error')).toEqual([]);
+    expect(builder.build().name).toBe('Game');
+    if (legacy) expect(builder.build().legacyIFID).toBe(ifid);
+    else expect(builder.build().twine2.format).toBe('Spindle');
+    expect(output).toContain(':: Code [script]\nconst x = 1;\n');
+    for (const content of [source, output]) {
+      const result = await compile({
+        sources: [{ filename: file, content }], formatId: 'pkg',
+        formatPaths: [fileURLToPath(new URL('../../node_modules/@rohal12/spindle/dist/', import.meta.url))],
+        noRemote: true, useTweegoPath: false,
+      });
+      expect(result.diagnostics.filter(d => d.level === 'error')).toEqual([]);
+      expect(result.story.ifid).toBe(ifid);
+    }
+  },
+);
 
 it.each([false, true])('protects escaped foreign metadata through CLI and MCP (discovered %s, #196)', async discovered => {
   writeFileSync(join(directory, 'package.json'), '{}');
