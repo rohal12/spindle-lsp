@@ -120,8 +120,8 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
     if (passage.body === '') continue;
     const role = parsePassageHeader(passage.header, passage.startLine);
     const kind = classifyPassage(passage.header);
-    // Compiler metadata keeps its name-based role even with code tags.
-    const body = role && (!isRuntimePassage({ name: role.name }) || (kind === 'normal' && !isMarkupPassage(role)))
+    // Compiler metadata, including the legacy IFID, keeps its name-based role even with code tags.
+    const body = role && (role.name === 'StorySettings' || !isRuntimePassage({ name: role.name }) || (kind === 'normal' && !isMarkupPassage(role)))
       ? passage.body
       : await formatPassage(passage.body, {
       kind,
