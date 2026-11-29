@@ -27,12 +27,16 @@ vi.mock('@rohal12/spindle/tooling', async importOriginal => {
   };
 });
 
-it.each([256, 512])('bounds aggregate boundary input for %i unmatched literal prefixes (#320)', count => {
+it.each([256, 512].flatMap(count => ['bracket', 'quoted', 'nested'].map(form => [count, form] as const)))
+  ('bounds aggregate boundary input for %i unmatched literal prefixes in %s targets (#320, #325)', (count, form) => {
   const target = '{$x'.repeat(count) + '{$good}';
   const uri = 'memory:///story.tw';
   const model = new WorkspaceModel();
   try {
-    model.initialize(new Map([[uri, `:: StoryVariables\n:: Start\n[[go->${target}]]`]]));
+    const link = `{link "Go" ${JSON.stringify(target)}}{/link}`;
+    const body = form === 'bracket' ? `[[go->${target}]]`
+      : form === 'quoted' ? link : `{button ${JSON.stringify(link)}}x{/button}`;
+    model.initialize(new Map([[uri, `:: StoryVariables\n:: Start\n${body}`]]));
     measured.input = 0;
     const found = findLiteralLinkInterpolations(model.markup.get(uri)!);
     expect(found.map(span => span.block)).toEqual(['{$good}']);
