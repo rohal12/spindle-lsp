@@ -627,9 +627,9 @@ function structureDiagnostics(passage: PassageMarkup, story: StoryReport, worksp
     for (const node of nodes) {
       const token = node.token;
       if (token.type === 'macro' && !token.isClose) {
-        diagnostics.push(...parentDiagnostics(passage, token, ancestors, story, workspace));
+        for (const diagnostic of parentDiagnostics(passage, token, ancestors, story, workspace)) diagnostics.push(diagnostic);
         for (const diagnostic of childDiagnostics(passage, node, token, workspace)) diagnostics.push(diagnostic);
-        diagnostics.push(...loopDiagnostics(passage, token, ancestors, workspace));
+        for (const diagnostic of loopDiagnostics(passage, token, ancestors, workspace)) diagnostics.push(diagnostic);
       }
       if (!node.body) continue;
       const inside = [...ancestors, {
