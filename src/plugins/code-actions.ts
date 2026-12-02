@@ -518,12 +518,12 @@ function fixNoStoryVariables(
 /** Insert the missing closing tag where the passage ends. */
 function fixUnclosedBlock(uri: string, diag: SpindleDiagnostic): CodeAction[] {
   if (diag.data?.kind !== 'unclosed-block') return [];
-  const { closer, at } = diag.data;
+  const { closer, at, prefix = '' } = diag.data;
   return [{
     title: `Insert ${closer}`,
     kind: 'quickfix',
     diagnosticCodes: [diag.code],
-    edits: [{ uri, range: { start: at, end: at }, newText: closer }],
+    edits: [{ uri, range: { start: at, end: at }, newText: prefix + closer }],
   }];
 }
 

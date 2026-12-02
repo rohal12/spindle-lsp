@@ -130,7 +130,7 @@ export type DiagnosticData =
   /** `unquoted-passage-name`: the bare word, written without quotes. */
   | { kind: 'unquoted-passage-name'; name: string; macro: string }
   /** `unclosed-block`: the closing tag that is missing, and where the passage ends. */
-  | { kind: 'unclosed-block'; closer: string; at: Position }
+  | { kind: 'unclosed-block'; closer: string; at: Position; prefix?: string }
   /** `undeclared-variable`, `undeclared-transient`. */
   | { kind: 'undeclared-variable'; name: string; sigil: '$' | '%' };
 

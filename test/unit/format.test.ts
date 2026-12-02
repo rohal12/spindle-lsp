@@ -203,6 +203,31 @@ describe('formatDocument', () => {
 
   // -- Registry-backed isBlock callback ----------------------------------
 
+  it.each([
+    ':: JS [script]\nconst example = "{/print}";\n',
+    ':: CSS [stylesheet]\na::after { content: "{/print}"; }\n',
+    ':: StoryData\n{"description":"{/print}"}\n',
+    ':: StoryVariables\n$example = "{/print}"\n',
+    ':: Draft [Twine.private]\n{/print}\n',
+    ':: Start {"description":"{/print}"}\n',
+  ])('ignores literal closers outside markup: %s (#351)', async prefix => {
+    const body = '{Section}\n'.repeat(1000) + 'tail\n';
+    const result = await formatDocument(prefix.replaceAll('print', 'Section') + ':: Main\n' + body);
+    expect(result.slice(result.indexOf(':: Main\n'))).toBe(':: Main\n' + body);
+    expect(await formatDocument(result)).toBe(result);
+  });
+
+  it('does not let a stray closer override a known inline macro (#351)', async () => {
+    const input = ':: Start\n{/print}\n{print "x"}\n{print "x"}\ntail\n';
+    expect(await formatDocument(input)).toBe(input);
+  });
+
+  it('uses effective block widgets discovered in markup (#351)', async () => {
+    const input = ':: Widgets [widget]\n{widget "Section"}{@children}{/widget}\n'
+      + ':: Start\n{Section}\ncontent\n{/Section}\n';
+    expect(await formatDocument(input)).toContain('{Section}\n  content\n{/Section}');
+  });
+
   it('uses provided isBlock callback', async () => {
     const input = ':: Start\n{CustomBlock}\nContent\n{/CustomBlock}\n';
     const result = await formatDocument(input, {

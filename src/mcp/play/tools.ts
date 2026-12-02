@@ -16,7 +16,8 @@ function result(text: string, data: unknown): CallToolResult {
 }
 
 function observationResult(observation: Observation): CallToolResult {
-  return result(formatObservation(observation), toJsonSafe(observation));
+  const data = toJsonSafe(observation);
+  return result(formatObservation(observation), data);
 }
 
 /** Run a handler, turning anything it throws into an MCP tool error. */
@@ -46,12 +47,13 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
       guarded(async () => {
         const started = await sessions.start(args.story, args.passage);
         try {
+          const data = toJsonSafe(started);
           const header = [
             `Session: ${started.session}`,
             ...started.notes.map(note => `Note: ${note}`),
           ].join('\n');
           const text = `${header}\n\n${formatObservation(started.observation)}`;
-          return result(text, toJsonSafe(started));
+          return result(text, data);
         } catch (error) {
           // The caller never received the id, so it cannot stop this session.
           await sessions.stop(started.session).catch(() => {});

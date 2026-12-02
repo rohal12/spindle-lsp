@@ -1,7 +1,9 @@
 import { splitLines } from '../core/text.js';
 import type { Range } from '../core/types.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
-import { builtinMacros, formatPassage, tokenizeMarkupTolerant } from '@rohal12/spindle/tooling';
+import { formatPassage } from '@rohal12/spindle/tooling';
+import { WorkspaceModel } from '../core/workspace/workspace-model.js';
+import { macroTokens } from '../core/markup/tokens.js';
 import { isMarkupPassage, isRuntimePassage, parsePassageHeader } from '../core/parsing/passage-parser.js';
 import { splitPassages, classifyPassage } from './format/segment.js';
 import { loadPrettier } from './format/prettier-bridge.js';
@@ -32,22 +34,27 @@ const DEFAULT_DEDENTING = new Set(['else', 'elseif', 'next', 'case', 'default'])
 // Default block detection from the built-in macros + document scan
 // ---------------------------------------------------------------------------
 
-/** The built-in block macros, lowercased. */
-const BUILTIN_CONTAINERS = new Set(builtinMacros.filter(m => m.block).map(m => m.name.toLowerCase()));
-
-/** The names of the macros the document closes with `{/name}`: block macros it defines itself. */
-function detectContainersFromText(text: string): Set<string> {
-  const found = new Set<string>();
-  for (const t of tokenizeMarkupTolerant(text).tokens) {
-    if (t.type === 'macro' && t.isClose) found.add(t.name.toLowerCase());
-  }
-  return found;
-}
-
-/** Build an isBlock function from the built-in block macros + document auto-detection. */
+/** Use the same passage roles and effective metadata as the LSP. */
 function buildDefaultIsBlock(text: string): (name: string) => boolean {
-  const containers = new Set([...BUILTIN_CONTAINERS, ...detectContainersFromText(text)]);
-  return (name: string) => containers.has(name.toLowerCase());
+  const workspace = new WorkspaceModel();
+  const uri = 'file:///format.twee';
+  try {
+    workspace.initialize(new Map([[uri, text]]));
+    const known = new Map(
+      [...workspace.macros.getAllMacros(), ...workspace.widgets.getAllWidgets()]
+        .map(macro => [macro.name.toLowerCase(), workspace.isContainer(macro.name)]),
+    );
+    const inferred = new Set<string>();
+    for (const passage of workspace.markup.get(uri)!.passages) {
+      for (const token of macroTokens(passage)) {
+        if (token.isClose) inferred.add(token.name.toLowerCase());
+      }
+    }
+    // Retain unknown custom-container formatting without overriding a known role.
+    return name => known.get(name.toLowerCase()) ?? inferred.has(name.toLowerCase());
+  } finally {
+    workspace.dispose();
+  }
 }
 
 // ---------------------------------------------------------------------------
