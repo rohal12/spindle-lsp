@@ -64,6 +64,13 @@ export function computeCodeActions(
   options: CodeActionOptions = {},
 ): CodeAction[] {
   const actions: CodeAction[] = [];
+  const declarations = new Map<'$' | '%', MacroConfigAction | null>();
+  const declare = (sigil: '$' | '%', name: string) => {
+    if (!declarations.has(sigil)) declarations.set(sigil, prepareDeclaration(workspace, sigil));
+    const action = declarations.get(sigil)?.(name);
+    // Each diagnostic keeps its own action while sharing the prepared edit.
+    return action ? [{ ...action }] : [];
+  };
   let configAction: MacroConfigAction | null | undefined;
   const addMacro = (name: string): CodeAction | null => {
     if (configAction === undefined) configAction = prepareMacroConfig(uri, workspace, options);
@@ -122,7 +129,7 @@ export function computeCodeActions(
         actions.push(...fixUnquotedPassageName(uri, diag, editPassage));
         break;
       case DiagnosticCode.UndeclaredVariable:
-        actions.push(...fixUndeclaredVariable(diag, workspace));
+        actions.push(...declareVariable(diag, '$', declare));
         break;
       case DiagnosticCode.NoStoryVariables: {
         const action = fixNoStoryVariables(workspace);
@@ -130,7 +137,7 @@ export function computeCodeActions(
         break;
       }
       case DiagnosticCode.UndeclaredTransient:
-        actions.push(...fixUndeclaredTransient(diag, workspace));
+        actions.push(...declareVariable(diag, '%', declare));
         break;
       case DiagnosticCode.BrokenPassageLink:
         actions.push(...fixBrokenLink(uri, diag, editPassage, createPassage));
@@ -442,31 +449,40 @@ function lineEndingFor(workspace: WorkspaceModel, uri: string): string {
 // Quick fix: SP200, SP203 — Declare a variable in StoryVariables or StoryTransients
 // ---------------------------------------------------------------------------
 
-function declareVariable(diag: SpindleDiagnostic, workspace: WorkspaceModel, sigil: '$' | '%'): CodeAction[] {
+function declareVariable(diag: SpindleDiagnostic, sigil: '$' | '%', declare: (sigil: '$' | '%', name: string) => CodeAction[]): CodeAction[] {
   if (diag.data?.kind !== 'undeclared-variable' || diag.data.sigil !== sigil) return [];
-  const { name } = diag.data;
-  const opposite = sigil === '$' ? workspace.variables.getDeclaredTransient() : workspace.variables.getDeclared();
-  if (opposite.has(name)) return [];
-
-  const passage = sigil === '$' ? workspace.passages.getStoryVariables() : workspace.passages.getStoryTransients();
-  if (!passage || !isRuntimePassage(passage)) return [];
-  const text = workspace.documents.getText(passage.uri);
-  if (text === undefined) return [];
-
-  const markup = workspace.markup.get(passage.uri)?.passages.find(p => p.passage === passage);
-  if (!markup) return [];
-  const boundary = markup.bodyEnd === text.length ? splitLines(text).length : markup.position(markup.content.length).line;
-  const edit = insertLinesAt(text, boundary, `${sigil}${name} = 0\n`, lineEndingFor(workspace, passage.uri));
-  return [{
-    title: `Declare '${sigil}${name}' in ${sigil === '$' ? 'StoryVariables' : 'StoryTransients'}`,
-    kind: 'quickfix',
-    diagnosticCodes: [sigil === '$' ? DiagnosticCode.UndeclaredVariable : DiagnosticCode.UndeclaredTransient],
-    edits: [{ uri: passage.uri, ...edit }],
-  }];
+  return declare(sigil, diag.data.name);
 }
 
-const fixUndeclaredVariable = (diag: SpindleDiagnostic, workspace: WorkspaceModel) => declareVariable(diag, workspace, '$');
-const fixUndeclaredTransient = (diag: SpindleDiagnostic, workspace: WorkspaceModel) => declareVariable(diag, workspace, '%');
+/** Prepare one declaration destination per scope and request snapshot. */
+function prepareDeclaration(workspace: WorkspaceModel, sigil: '$' | '%'): MacroConfigAction | null {
+  const opposite = sigil === '$' ? workspace.variables.getDeclaredTransient() : workspace.variables.getDeclared();
+  const passage = sigil === '$' ? workspace.passages.getStoryVariables() : workspace.passages.getStoryTransients();
+  if (!passage || !isRuntimePassage(passage)) return null;
+  const text = workspace.documents.getText(passage.uri);
+  if (text === undefined) return null;
+
+  const markup = workspace.markup.get(passage.uri)?.passages.find(p => p.passage === passage);
+  if (!markup) return null;
+  const boundary = markup.bodyEnd === text.length ? Infinity : markup.position(markup.content.length).line;
+  const eol = lineEndingFor(workspace, passage.uri);
+  const insertion = insertLinesAt(text, boundary, '', eol);
+  const byName = new Map<string, CodeAction>();
+  return name => {
+    if (opposite.has(name)) return null;
+    let action = byName.get(name);
+    if (!action) {
+      action = {
+        title: `Declare '${sigil}${name}' in ${sigil === '$' ? 'StoryVariables' : 'StoryTransients'}`,
+        kind: 'quickfix',
+        diagnosticCodes: [sigil === '$' ? DiagnosticCode.UndeclaredVariable : DiagnosticCode.UndeclaredTransient],
+        edits: [{ uri: passage.uri, range: insertion.range, newText: insertion.newText + `${sigil}${name} = 0${eol}` }],
+      };
+      byName.set(name, action);
+    }
+    return action;
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Quick fix: SP202 — Create StoryVariables passage
