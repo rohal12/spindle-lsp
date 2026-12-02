@@ -63,6 +63,30 @@ function expectFormatted(source: string, output: string, eol: string): void {
   expect(output.startsWith(`:: Start${eol}`)).toBe(true);
 }
 
+it.each(['cli', 'mcp'])('ignores literal script closers through %s formatting (#351)', async entrypoint => {
+  const body = '{print "x"}\n'.repeat(1000) + '{Section}\n'.repeat(1000) + 'tail\n';
+  const source = ':: JS [script]\nconst example = "{/print}{/Section}";\n:: Start\n' + body;
+  const file = join(directory, 'story.tw');
+  writeFileSync(file, source);
+  if (entrypoint === 'cli') {
+    const result = spawnSync(process.execPath, [dist.executable, 'format', file], { cwd: directory, encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+  } else {
+    const client = new Client({ name: 'test', version: '0' });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory,
+      env: { ...process.env } as Record<string, string>, stderr: 'ignore',
+    }));
+    try {
+      const result = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
+      expect(result.isError).not.toBe(true);
+    } finally { await client.close(); }
+  }
+  const output = readFileSync(file, 'utf8');
+  expect(output.slice(output.indexOf(':: Start\n'))).toBe(':: Start\n' + body);
+  expect(output.length).toBeLessThan(source.length + 100);
+});
+
 it.each(['cli', 'mcp', 'lsp'].flatMap(entrypoint => [false, true].map(legacy => ({ entrypoint, legacy }))))(
   'preserves tagged compiler metadata through $entrypoint formatting (legacy=$legacy, #210)', async ({ entrypoint, legacy }) => {
     const ifid = 'ABCDEFAA-BBBB-4444-AAAA-EEEEEEEEEEEE';

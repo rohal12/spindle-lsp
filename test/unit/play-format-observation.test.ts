@@ -91,6 +91,33 @@ describe('formatObservation', () => {
     expect(lines).toContain('10. link-9  link  "L9"');
   });
 
+  it('keeps long action ids usable without multiplying padding (#350)', () => {
+    const id = 'x'.repeat(30_000);
+    const actions = Array.from({ length: 1000 }, (_, i) => ({
+      id: i === 0 ? id : `a${i}`, type: 'link', label: 'Go',
+    }));
+    const text = formatObservation({ ...base, actions });
+    expect(text).toContain(id);
+    expect(text).toContain('a999');
+    expect(text.length).toBeLessThan(150_000);
+  });
+
+  it('rejects excessive rendered text with an ordinary error (#350)', () => {
+    const actions = Array.from({ length: 1000 }, (_, i) => ({
+      id: `a${i}`, type: 'link', label: 'x'.repeat(2000),
+    }));
+    expect(() => formatObservation({ ...base, actions })).toThrow(/Play.*limits/);
+  });
+
+  it('budgets JSON escaping and repeated input values in rendered rows (#350)', () => {
+    const value = new Map([['value', 'x'.repeat(2000)]]);
+    const actions = Array.from({ length: 1000 }, (_, i) => ({
+      id: `a${i}`, type: 'textbox', label: '', variable: 'input', value,
+    }));
+    expect(() => formatObservation({ ...base, actions })).toThrow(/Play.*limits/);
+    expect(() => formatObservation({ ...base, text: '\u0000'.repeat(1_000_001) })).toThrow(/Play.*limits/);
+  });
+
   it('includes context, dialogs and errors sections only when present', () => {
     const plain = formatObservation(base);
     expect(plain).not.toContain('Dialogs:');

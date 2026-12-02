@@ -203,6 +203,36 @@ describe('computeCodeActions on the diagnostics of the tooling API', () => {
     expect(after).toEqual([]);
   });
 
+  it.each(['\n', '\r\n'].flatMap(eol => [0, 1, 2, 3].flatMap(escapes =>
+    [false, true].map(trailing => ({ eol, escapes, trailing })),
+  )))('closes a block after trailing escapes: %j (#352)', ({ eol, escapes, trailing }) => {
+    const body = '{if true}hello' + '\\'.repeat(escapes);
+    const content = ':: StoryVariables' + eol + ':: Start' + eol + body + (trailing ? eol : '');
+    const ws = createWorkspace({ name: 'test.tw', content });
+    try {
+      const sp101 = computeDiagnostics(uri, ws).filter(d => d.code === 'SP101');
+      expect(sp101).toHaveLength(1);
+      const after = applyAndDiagnose(ws, uri, sp101, 'Insert {/if}');
+      expect(after).toEqual([]);
+      expect(ws.documents.getText(uri)).toContain(body);
+      expect(ws.documents.getText(uri)!.replaceAll(eol, '')).not.toMatch(/[\r\n]/);
+    } finally { ws.dispose(); }
+  });
+
+  it.each([1, 2, 3])('closes a nested label ending in %i decoded escapes (#352)', escapes => {
+    const label = '{if true}hello' + '\\'.repeat(escapes);
+    const sourceLabel = JSON.stringify(label);
+    const content = `${vars}:: Start\n{button ${sourceLabel}}Go{/button}\n`;
+    const ws = createWorkspace({ name: 'test.tw', content });
+    try {
+      const sp101 = computeDiagnostics(uri, ws).filter(d => d.code === 'SP101');
+      expect(sp101).toHaveLength(1);
+      const after = applyAndDiagnose(ws, uri, sp101, 'Insert {/if}');
+      expect(after).toEqual([]);
+      expect(ws.documents.getText(uri)).toContain(sourceLabel.slice(0, -1));
+    } finally { ws.dispose(); }
+  });
+
   it('quotes a bare passage name (SP113)', () => {
     const ws = createWorkspace({ name: 'test.tw', content: ':: Start\n{goto Other}\n:: Other\ntwo\n' });
     const sp113 = computeDiagnostics(uri, ws).filter(d => d.code === 'SP113');

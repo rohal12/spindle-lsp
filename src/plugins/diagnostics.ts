@@ -28,7 +28,7 @@ import { DiagnosticCode, getSeverity } from '../core/diagnostic-codes.js';
 import type { DiagnosticCodeValue, DiagnosticData, SpindleDiagnostic } from '../core/diagnostic-codes.js';
 import type { DocumentMarkup, PassageMarkup } from '../core/markup/passage-markup.js';
 import { macroTokens, markupTokens } from '../core/markup/tokens.js';
-import { sourceView, textAt, viewIndex } from '../core/markup/source-view.js';
+import { sourceView, viewIndex } from '../core/markup/source-view.js';
 import { widgetSources } from '../core/markup/widgets.js';
 import { lexArguments } from '../core/parsing/argument-lexer.js';
 import { Parameters } from '../core/parsing/parameter-validator.js';
@@ -37,6 +37,7 @@ import { isRuntimePassage, isScriptOrStylesheetPassage } from '../core/parsing/p
 import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
 import { isMacroSource } from '../core/workspace/macro-sources.js';
 import { unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
+import { ClosingTagEdits } from './closing-tags.js';
 
 // ---------------------------------------------------------------------------
 // Core diagnostic function (no LSP dependency)
@@ -395,6 +396,8 @@ const MARKUP_CODES: Record<MarkupDiagnosticCode, DiagnosticCodeValue> = {
   'unquoted-passage-name': DiagnosticCode.UnquotedPassageName,
 };
 
+const closingTagEdits = new WeakMap<DocumentMarkup, ClosingTagEdits>();
+
 function markupDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
   const found = story.markup.get(passage) ?? [];
   const tokens = new Map<number, MacroToken>();
@@ -403,10 +406,15 @@ function markupDiagnostics(passage: PassageMarkup, story: StoryReport, workspace
   if (found.some(diagnostic => diagnostic.code === 'unknown-macro')) {
     for (const token of macroTokens(passage)) tokens.set(token.start, token);
   }
-  return found.map(diagnostic => fromMarkup(passage, diagnostic, workspace, tokens));
+  let closers = closingTagEdits.get(passage.doc);
+  if (!closers) {
+    closers = new ClosingTagEdits();
+    closingTagEdits.set(passage.doc, closers);
+  }
+  return found.map(diagnostic => fromMarkup(passage, diagnostic, workspace, tokens, closers));
 }
 
-function fromMarkup(passage: PassageMarkup, found: MarkupDiagnostic, workspace: WorkspaceModel, tokens: ReadonlyMap<number, MacroToken>): SpindleDiagnostic {
+function fromMarkup(passage: PassageMarkup, found: MarkupDiagnostic, workspace: WorkspaceModel, tokens: ReadonlyMap<number, MacroToken>, closers: ClosingTagEdits): SpindleDiagnostic {
   const range = passage.range(...visibleSpan(passage.content, found.start, found.end));
   const name = text(found.data?.name);
   let code = MARKUP_CODES[found.code];
@@ -437,9 +445,8 @@ function fromMarkup(passage: PassageMarkup, found: MarkupDiagnostic, workspace: 
       if (element) code = DiagnosticCode.MalformedElement;
       else if (found.code === 'stray-closer' && !workspace.isContainer(name)) code = DiagnosticCode.IllegalClosingTag;
       if (found.code === 'unclosed-block') {
-        const owner = textAt(passage, found.start, found.end);
-        const end = owner ? pieceOffset(owner, owner.text.trimEnd().length) : passage.content.trimEnd().length;
-        data = { kind: 'unclosed-block', closer: element ? `</${name}>` : `{/${name}}`, at: passage.position(end) };
+        const closer = element ? `</${name}>` : `{/${name}}`;
+        data = closers.insertion(passage, found, closer);
       }
       break;
     }
