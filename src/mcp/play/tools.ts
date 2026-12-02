@@ -45,12 +45,18 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
     args =>
       guarded(async () => {
         const started = await sessions.start(args.story, args.passage);
-        const header = [
-          `Session: ${started.session}`,
-          ...started.notes.map(note => `Note: ${note}`),
-        ].join('\n');
-        const text = `${header}\n\n${formatObservation(started.observation)}`;
-        return result(text, toJsonSafe(started));
+        try {
+          const header = [
+            `Session: ${started.session}`,
+            ...started.notes.map(note => `Note: ${note}`),
+          ].join('\n');
+          const text = `${header}\n\n${formatObservation(started.observation)}`;
+          return result(text, toJsonSafe(started));
+        } catch (error) {
+          // The caller never received the id, so it cannot stop this session.
+          await sessions.stop(started.session).catch(() => {});
+          throw error;
+        }
       }),
   );
 

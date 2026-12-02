@@ -339,6 +339,73 @@ Hello.
     }
   });
 
+  it('releases a new session when its initial observation exceeds JSON limits', async () => {
+    const { call, sessions } = await connect(new PlaySessions({ trustedHostCode: true, max: 1 }));
+    const directory = mkdtempSync(join(tmpdir(), 'spindle-play-large-start-'));
+    try {
+      const file = join(directory, 'large.twee');
+      writeFileSync(file, `:: StoryTitle
+Large observation
+:: StoryData
+{"ifid":"7E95B777-0E72-4603-AA57-049388D05756","format":"spindle"}
+:: StoryVariables
+:: Start
+${'x'.repeat(1_000_000)}
+`);
+      const rejected = await call('spindle_play_start', { story: file });
+      expect(rejected.isError).toBe(true);
+      expect(rejected.content[0].text).toContain('JSON conversion limits');
+      expect(rejected.structuredContent).toBeUndefined();
+      expect(JSON.stringify(rejected).length).toBeLessThan(1000);
+      expect(sessions.size).toBe(0);
+
+      const { id } = await start(call, fixture);
+      expect((await call('spindle_play_observe', { session: id })).isError).toBeFalsy();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('returns a bounded error for a shared variable graph and keeps sessions usable (#348)', async () => {
+    const { call, sessions } = await connect();
+    const directory = mkdtempSync(join(tmpdir(), 'spindle-play-shared-'));
+    try {
+      const file = join(directory, 'graph.twee');
+      writeFileSync(file, `:: StoryTitle
+Shared graph
+:: StoryData
+{"ifid":"7E95B777-0E72-4603-AA57-049388D05756","format":"spindle"}
+:: StoryVariables
+$graph = (() => { let n = {v: 1}; for (let i = 0; i < 14; i++) n = {a: n, b: n}; return n; })()
+$answer = 42
+:: Start
+Hello
+`);
+      const { id, observation } = await start(call, file);
+      expect(observation.text).toBe('Hello');
+      expect(observation.errors).toEqual([]);
+      const graph = (await sessions.get(id).get(['graph'])).graph as { a: unknown; b: unknown };
+      expect(graph.a).toBe(graph.b);
+      const other = await start(call, fixture);
+
+      const rejected = await call('spindle_play_vars', { session: id, get: ['graph'] });
+      expect(rejected.isError).toBe(true);
+      expect(rejected.content[0].text).toContain('JSON conversion limits');
+      expect(rejected.structuredContent).toBeUndefined();
+      expect(JSON.stringify(rejected).length).toBeLessThan(1000);
+
+      const answer = await call('spindle_play_vars', { session: id, get: ['answer'] });
+      expect(answer.isError).toBeFalsy();
+      expect(answer.structuredContent).toEqual({ answer: 42 });
+      expect((await call('spindle_play_observe', { session: id })).isError).toBeFalsy();
+      const unaffected = await call('spindle_play_vars', { session: other.id, get: ['hp'] });
+      expect(unaffected.isError).toBeFalsy();
+      expect(unaffected.structuredContent).toEqual({ hp: 3 });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('resolves a relative story path against cwd', async () => {
     const { call } = await connect();
     const cwd = process.cwd();
