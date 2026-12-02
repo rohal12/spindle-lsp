@@ -339,6 +339,33 @@ Hello.
     }
   });
 
+  it('releases a new session when its initial observation exceeds JSON limits', async () => {
+    const { call, sessions } = await connect(new PlaySessions({ trustedHostCode: true, max: 1 }));
+    const directory = mkdtempSync(join(tmpdir(), 'spindle-play-large-start-'));
+    try {
+      const file = join(directory, 'large.twee');
+      writeFileSync(file, `:: StoryTitle
+Large observation
+:: StoryData
+{"ifid":"7E95B777-0E72-4603-AA57-049388D05756","format":"spindle"}
+:: StoryVariables
+:: Start
+${'x'.repeat(1_000_000)}
+`);
+      const rejected = await call('spindle_play_start', { story: file });
+      expect(rejected.isError).toBe(true);
+      expect(rejected.content[0].text).toContain('JSON conversion limits');
+      expect(rejected.structuredContent).toBeUndefined();
+      expect(JSON.stringify(rejected).length).toBeLessThan(1000);
+      expect(sessions.size).toBe(0);
+
+      const { id } = await start(call, fixture);
+      expect((await call('spindle_play_observe', { session: id })).isError).toBeFalsy();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('returns a bounded error for a shared variable graph and keeps sessions usable (#348)', async () => {
     const { call, sessions } = await connect();
     const directory = mkdtempSync(join(tmpdir(), 'spindle-play-shared-'));

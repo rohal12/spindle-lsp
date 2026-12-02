@@ -186,9 +186,10 @@ Result: the variables as JSON text, and the same object as
 JSON conversion allows up to 10,000 expanded values and 64 levels, with a
 shared 1,000,000-character budget for escaped strings and conversion overhead.
 Repeated shared values and object Map keys count toward these limits. A result
-that exceeds a limit returns a tool error; the session stays open. Request fewer
-variables with `get`, or reduce the value in the story, then read again. These
-limits also apply to values returned in observations.
+that exceeds a limit returns a tool error; an existing session stays open.
+Request fewer variables with `get`, or reduce the value in the story, then read
+again. These limits also apply to values returned in observations. If the initial observation
+exceeds a limit, the new session is closed and its slot is freed.
 
 ### spindle_play_stop
 
