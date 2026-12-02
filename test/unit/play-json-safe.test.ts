@@ -51,4 +51,51 @@ describe('toJsonSafe', () => {
     const value = toJsonSafe({ m: new Map([['k', new Set([new Date(0)])]]) });
     expect(JSON.parse(JSON.stringify(value))).toEqual(value);
   });
+
+  it.each([
+    ['object', (node: unknown) => ({ a: node, b: node })],
+    ['array', (node: unknown) => [node, node]],
+    ['Map', (node: unknown) => new Map([['a', node], ['b', node]])],
+    ['Set', (node: unknown) => new Set([{ child: node }, { child: node }])],
+  ] as const)('bounds expanded %s graphs, including when used as Map keys', (_name, wrap) => {
+    let graph: unknown = { v: 1 };
+    for (let i = 0; i < 14; i++) graph = wrap(graph);
+    expect(() => toJsonSafe(graph)).toThrow('JSON conversion limits');
+    expect(() => toJsonSafe(new Map([[graph, 1]]))).toThrow('JSON conversion limits');
+  });
+
+  it('bounds repeated string values and JSON escaping', () => {
+    expect(() => toJsonSafe(Array(20).fill('x'.repeat(100_000))))
+      .toThrow('JSON conversion limits');
+    expect(() => toJsonSafe('\u0000'.repeat(200_000))).toThrow('JSON conversion limits');
+    expect(() => toJsonSafe({ ['x'.repeat(1_000_000)]: 1 }))
+      .toThrow('JSON conversion limits');
+  });
+
+  it('bounds repeated escaping of nested object Map keys', () => {
+    let key: unknown = { quote: '"' };
+    for (let i = 0; i < 18; i++) key = new Map([[key, 0]]);
+    expect(() => toJsonSafe(key)).toThrow('JSON conversion limits');
+  });
+
+  it('shares the conversion budget across separate Map keys', () => {
+    const map = new Map(Array.from({ length: 100 }, (_, i) => [{ i, text: 'x'.repeat(10_000) }, i]));
+    expect(() => toJsonSafe(map)).toThrow('JSON conversion limits');
+  });
+
+  it.each([
+    ['array', Array(20_000).fill(null)],
+    ['typed array', new Uint8Array(20_000)],
+    ['Set', new Set(Array.from({ length: 20_000 }, (_, i) => i))],
+    ['Map', new Map(Array.from({ length: 20_000 }, (_, i) => [i, null]))],
+  ])('bounds wide %s values', (_name, value) => {
+    expect(() => toJsonSafe(value)).toThrow('JSON conversion limits');
+  });
+
+  it('bounds deep values and starts each conversion with a fresh budget', () => {
+    let deep: unknown = 0;
+    for (let i = 0; i < 100; i++) deep = { child: deep };
+    expect(() => toJsonSafe(deep)).toThrow('JSON conversion limits');
+    expect(toJsonSafe({ answer: 42 })).toEqual({ answer: 42 });
+  });
 });

@@ -9,38 +9,78 @@
  * Map keys become strings (an object key its JSON), so keys that stringify
  * alike collide: `1` and `"1"` end up as one property, holding the later
  * entry's value.
+ *
+ * Conversion is limited to 10,000 expanded values, 64 levels and a shared
+ * 1,000,000-character budget (including JSON escaping and overhead). Repeated
+ * subgraphs and object Map keys spend the same budget. Exceeding it throws an
+ * ordinary tool error before either conversion or subsequent JSON serialization
+ * can expand a compact graph without bound. Depth also bounds pretty-printing.
  */
-export function toJsonSafe(value: unknown, ancestors: Set<object> = new Set()): unknown {
-  if (value === undefined) return null;
-  if (typeof value === 'bigint' || typeof value === 'symbol') return value.toString();
-  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
-  if (typeof value !== 'object' || value === null) return value;
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
+export function toJsonSafe(value: unknown): unknown {
+  const ancestors = new Set<object>();
+  let remainingValues = 10_000;
+  let remainingCharacters = 1_000_000;
+
+  function charge(characters: number): void {
+    remainingCharacters -= characters;
+    if (remainingCharacters < 0) tooLarge();
   }
-  if (value instanceof RegExp) return String(value);
-  if (ancestors.has(value)) return '[circular]';
-  ancestors.add(value);
-  try {
-    const convert = (item: unknown) => toJsonSafe(item, ancestors);
-    if (Array.isArray(value) || value instanceof Set) return Array.from(value, convert);
-    if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
-      return Array.from(value as unknown as ArrayLike<unknown>, convert);
+
+  function string(text: string): string {
+    // Check before stringify, which can multiply a string's size by six.
+    if (text.length > remainingCharacters) tooLarge();
+    charge(JSON.stringify(text).length);
+    return text;
+  }
+
+  function convert(item: unknown, depth: number): unknown {
+    if (--remainingValues < 0 || depth > 64) tooLarge();
+    // Covers scalar JSON, delimiters and separators, conservatively.
+    charge(32);
+    if (item === undefined) return null;
+    if (typeof item === 'string') return string(item);
+    if (typeof item === 'bigint' || typeof item === 'symbol') return string(item.toString());
+    if (typeof item === 'number') return Number.isFinite(item) ? item : string(String(item));
+    if (typeof item !== 'object' || item === null) return item;
+    if (item instanceof Date) {
+      return string(Number.isNaN(item.getTime()) ? 'Invalid Date' : item.toISOString());
     }
-    if (value instanceof Map) {
-      const entries = [...value].map(([key, item]) => [mapKey(key, ancestors), convert(item)]);
+    if (item instanceof RegExp) return string(String(item));
+    if (ancestors.has(item)) return string('[circular]');
+    ancestors.add(item);
+    try {
+      const next = (child: unknown) => convert(child, depth + 1);
+      if (Array.isArray(item) || item instanceof Set ||
+          (ArrayBuffer.isView(item) && !(item instanceof DataView))) {
+        const items: unknown[] = [];
+        for (const child of item as Iterable<unknown>) items.push(next(child));
+        return items;
+      }
+      const entries: [string, unknown][] = [];
+      if (item instanceof Map) {
+        for (const [key, child] of item) {
+          const name = typeof key === 'object' && key !== null
+            ? JSON.stringify(next(key)) : String(key);
+          entries.push([string(name), next(child)]);
+        }
+      } else {
+        if (item instanceof Error) return string(`${item.name}: ${item.message}`);
+        for (const key in item) {
+          if (!Object.hasOwn(item, key)) continue;
+          const name = string(key);
+          const child = (item as Record<string, unknown>)[key];
+          if (child !== undefined) entries.push([name, next(child)]);
+        }
+      }
       return Object.fromEntries(entries);
+    } finally {
+      ancestors.delete(item);
     }
-    if (value instanceof Error) return `${value.name}: ${value.message}`;
-    const fields = Object.entries(value).filter(([, item]) => item !== undefined);
-    return Object.fromEntries(fields.map(([key, item]) => [key, convert(item)]));
-  } finally {
-    ancestors.delete(value);
   }
+
+  return convert(value, 0);
 }
 
-function mapKey(key: unknown, ancestors: Set<object>): string {
-  if (typeof key === 'string') return key;
-  if (typeof key === 'object' && key !== null) return JSON.stringify(toJsonSafe(key, ancestors));
-  return String(key);
+function tooLarge(): never {
+  throw new Error('Play result exceeds JSON conversion limits; request fewer variables or smaller values.');
 }
