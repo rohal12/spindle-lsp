@@ -84,7 +84,7 @@ export function computeRename(
         throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: a passage with that name already exists.`).at(uri, symbol.range);
       }
       for (const { uri: documentUri, head } of workspaceMacroHeads(workspace)) {
-        if (!head.closing && workspace.getEffectiveMacro(head.name) && workspace.macros.hasUnsafeConfiguredPassages(head.name)) {
+        if (!head.closing && head.invocation && workspace.getEffectiveMacro(head.name) && workspace.macros.hasUnsafeConfiguredPassages(head.name)) {
           throw new RenameError(`Cannot rename: {${head.name}} has configured passage parameters whose positions are ambiguous, repeated or conflict with its runtime signature.`)
             .at(documentUri, head.range);
         }

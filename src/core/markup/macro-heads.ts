@@ -43,7 +43,7 @@ const kept = new WeakMap<PassageMarkup, readonly MacroHead[]>();
  * is left stray: it is still the closer of the container it was written for.
  */
 function* pairedHeads(paired: PairedMarkup, tokens: readonly Token[]): Generator<Span> {
-  const unclosed: Array<{ name: string; start: number }> = [];
+  const unclosed = new Map<string, number>();
   for (const node of walkNodes(paired.nodes)) {
     if (node.token.type === 'macro') yield { name: node.token.name, closing: false, opener: node.token.start, start: node.token.nameStart, end: node.token.nameEnd };
     for (const branch of node.body?.branches ?? []) {
@@ -55,7 +55,10 @@ function* pairedHeads(paired: PairedMarkup, tokens: readonly Token[]): Generator
     if (close?.type === 'macro' && close.name.toLowerCase() === node.token.name.toLowerCase()) {
       yield { name: close.name, closing: true, opener: node.token.start, start: close.nameStart, end: close.nameEnd };
     } else if (node.body && !close) {
-      unclosed.push({ name: node.token.name.toLowerCase(), start: node.token.start });
+      const name = node.token.name.toLowerCase();
+      // walkNodes visits source order: the first candidate is the one the
+      // recovery lookup has always selected, even for repeated closers.
+      if (!unclosed.has(name)) unclosed.set(name, node.token.start);
     }
   }
 
@@ -65,9 +68,9 @@ function* pairedHeads(paired: PairedMarkup, tokens: readonly Token[]): Generator
     const token = byStart.get(error.start);
     if (error.code !== 'stray-closer' || token?.type !== 'macro' || !token.isClose) continue;
     const name = token.name.toLowerCase();
-    const open = unclosed.find((open) => open.name === name && open.start < error.start);
-    if (open) {
-      yield { name: token.name, closing: true, opener: open.start, start: token.nameStart, end: token.nameEnd };
+    const open = unclosed.get(name);
+    if (open !== undefined && open < error.start) {
+      yield { name: token.name, closing: true, opener: open, start: token.nameStart, end: token.nameEnd };
     }
   }
 }
