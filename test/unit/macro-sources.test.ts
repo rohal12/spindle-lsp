@@ -39,6 +39,16 @@ describe('commonDirectory', () => {
     expect(commonDirectory(['/p/gamex/b.tw', '/p/game/a.tw'])).toBe('/p');
   });
 
+  it.each(['..drafts', '...', '..drafts/nested'])(
+    'keeps the child directory %s inside its parent in either file order (#356)',
+    child => {
+      const root = join(dir, 'game');
+      const files = [join(root, 'main.tw'), join(root, child, 'other.tw')];
+      expect(commonDirectory(files)).toBe(root);
+      expect(commonDirectory(files.toReversed())).toBe(root);
+    },
+  );
+
   it('falls back to the filesystem root', () => {
     expect(commonDirectory(['/a/x.tw', '/b/y.tw'])).toBe('/');
   });

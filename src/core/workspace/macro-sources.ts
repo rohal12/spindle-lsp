@@ -102,7 +102,7 @@ export async function findProjectFiles(root: string, pattern: string): Promise<s
 /** Whether `path` is `dir` or lies inside it (whole segments, not a string prefix). */
 function isWithin(path: string, dir: string): boolean {
   const rel = relative(dir, path);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 /** The deepest directory containing all of the given (absolute) files. */
