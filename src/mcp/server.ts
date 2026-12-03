@@ -6,11 +6,10 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-import { WorkspaceModel } from '../core/workspace/workspace-model.js';
-import { loadConfigFromDisk, findConfigRoot } from '../core/workspace/config-loader.js';
-import { addProjectMacroSources, commonDirectory } from '../core/workspace/macro-sources.js';
+import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
+import { commonDirectory } from '../core/workspace/macro-sources.js';
 import { computeDiagnostics } from '../plugins/diagnostics.js';
-import { formatDocument } from '../plugins/format.js';
+import { buildProjectIsBlock, formatDocument } from '../plugins/format.js';
 import { findSpindleTarget, findStoryFormat, skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import type { Diagnostic } from '../core/types.js';
@@ -61,31 +60,6 @@ async function versionWarning(contents: Map<string, string>, files: string[]): P
   return target.supported ? undefined : unsupportedVersionMessage(target);
 }
 
-/**
- * Create a workspace model loaded with the given files (`fileContents`),
- * the project's JS/TS macro sources (for macro discovery) and the project
- * config.
- */
-async function createWorkspace(
-  files: string[],
-  fileContents: Map<string, string>,
-): Promise<WorkspaceModel> {
-  const commonDir = commonDirectory(files);
-  const configRoot = findConfigRoot(commonDir);
-  const projectConfig = loadConfigFromDisk(configRoot);
-
-  const workspace = new WorkspaceModel({ workspaceRoot: configRoot });
-  // Configure macros before initialization builds markup and usage indices.
-  if (Object.keys(projectConfig.macros).length > 0) {
-    workspace.macros.loadConfig(projectConfig.macros);
-  }
-  fileContents = new Map(fileContents);
-  await addProjectMacroSources(fileContents, commonDir);
-  workspace.initialize(fileContents);
-
-  return workspace;
-}
-
 /** A diagnostic as returned by the `spindle_check` tool. */
 export interface CheckResult {
   file: string;
@@ -124,7 +98,7 @@ export async function checkProject(
   const skipped = await skippedReason(fileContents, files);
   if (skipped) return { results: [], skipped };
 
-  const workspace = await createWorkspace(files, fileContents);
+  const workspace = await createBatchWorkspace(files, fileContents);
 
   try {
     const results: CheckResult[] = [];
@@ -173,35 +147,20 @@ export interface FormatResult {
  * unless they belong to a story in another format.
  */
 export async function formatFiles(pattern: string, cwd: string = process.cwd()): Promise<FormatResult> {
-  const files = await resolveFiles(pattern, cwd);
-  const contents = readFiles(files);
-  const skipped = files.length > 0 ? await skippedReason(contents, files) : undefined;
-  if (skipped) return { formatted: 0, unchanged: 0, files: [], skipped };
-
-  const warning = files.length > 0 ? await versionWarning(contents, files) : undefined;
   let formatted = 0;
   let unchanged = 0;
   const changedFiles: string[] = [];
-
-  for (const filePath of files) {
-    const text = contents.get(pathToFileURL(filePath).toString());
-    if (text === undefined) continue;
-    try {
-      const result = await formatDocument(text, { filePath });
-
-      if (result !== text) {
-        writeFileSync(filePath, result, 'utf-8');
-        formatted++;
-        changedFiles.push(relativeTo(cwd, filePath));
-      } else {
-        unchanged++;
-      }
-    } catch (error) {
-      throw new Error(`${filePath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  const notes = await visitFormattedFiles(pattern, cwd, (filePath, text, result) => {
+    if (result !== text) {
+      writeFileSync(filePath, result, 'utf-8');
+      formatted++;
+      changedFiles.push(relativeTo(cwd, filePath));
+    } else {
+      unchanged++;
     }
-  }
+  });
 
-  return { formatted, unchanged, files: changedFiles, ...(warning && { warning }) };
+  return { formatted, unchanged, files: changedFiles, ...notes };
 }
 
 /** Result of the `spindle_format_check` tool. */
@@ -223,27 +182,41 @@ export async function checkFormatting(
   pattern: string,
   cwd: string = process.cwd(),
 ): Promise<FormatCheckResult> {
-  const files = await resolveFiles(pattern, cwd);
-  const contents = readFiles(files);
-  const skipped = files.length > 0 ? await skippedReason(contents, files) : undefined;
-  if (skipped) return { needsFormatting: [], alreadyFormatted: [], skipped };
-
-  const warning = files.length > 0 ? await versionWarning(contents, files) : undefined;
   const needsFormatting: string[] = [];
   const alreadyFormatted: string[] = [];
+  const notes = await visitFormattedFiles(pattern, cwd, (filePath, text, result) => {
+    (result !== text ? needsFormatting : alreadyFormatted).push(relativeTo(cwd, filePath));
+  });
+
+  return { needsFormatting, alreadyFormatted, ...notes };
+}
+
+/** Share one project snapshot between every check/write in a formatting batch. */
+async function visitFormattedFiles(
+  pattern: string,
+  cwd: string,
+  visit: (filePath: string, text: string, formatted: string) => void,
+): Promise<{ skipped?: string; warning?: string }> {
+  const files = await resolveFiles(pattern, cwd);
+  if (files.length === 0) return {};
+  const contents = readFiles(files);
+  const skipped = await skippedReason(contents, files);
+  if (skipped) return { skipped };
+
+  const warning = await versionWarning(contents, files);
+  const isBlock = await buildProjectIsBlock(files, contents);
 
   for (const filePath of files) {
     const text = contents.get(pathToFileURL(filePath).toString());
     if (text === undefined) continue;
     try {
-      const result = await formatDocument(text, { filePath });
-      (result !== text ? needsFormatting : alreadyFormatted).push(relativeTo(cwd, filePath));
+      visit(filePath, text, await formatDocument(text, { filePath, isBlock }));
     } catch (error) {
       throw new Error(`${filePath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
 
-  return { needsFormatting, alreadyFormatted, ...(warning && { warning }) };
+  return warning ? { warning } : {};
 }
 
 // ---------------------------------------------------------------------------

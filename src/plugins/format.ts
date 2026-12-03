@@ -3,6 +3,7 @@ import type { Range } from '../core/types.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
+import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { macroTokens } from '../core/markup/tokens.js';
 import { isMarkupPassage, isRuntimePassage, parsePassageHeader } from '../core/parsing/passage-parser.js';
 import { splitPassages, classifyPassage } from './format/segment.js';
@@ -40,21 +41,40 @@ function buildDefaultIsBlock(text: string): (name: string) => boolean {
   const uri = 'file:///format.twee';
   try {
     workspace.initialize(new Map([[uri, text]]));
-    const known = new Map(
-      [...workspace.macros.getAllMacros(), ...workspace.widgets.getAllWidgets()]
-        .map(macro => [macro.name.toLowerCase(), workspace.isContainer(macro.name)]),
-    );
-    const inferred = new Set<string>();
-    for (const passage of workspace.markup.get(uri)!.passages) {
+    return snapshotIsBlock(workspace);
+  } finally {
+    workspace.dispose();
+  }
+}
+
+/** Snapshot effective roles before any batch writes; project sources are never executed. */
+export async function buildProjectIsBlock(
+  files: string[],
+  contents: Map<string, string>,
+): Promise<(name: string) => boolean> {
+  const workspace = await createBatchWorkspace(files, contents);
+  try {
+    return snapshotIsBlock(workspace);
+  } finally {
+    workspace.dispose();
+  }
+}
+
+function snapshotIsBlock(workspace: WorkspaceModel): (name: string) => boolean {
+  const known = new Map(
+    [...workspace.macros.getAllMacros(), ...workspace.widgets.getAllWidgets()]
+      .map(macro => [macro.name.toLowerCase(), workspace.isContainer(macro.name)]),
+  );
+  const inferred = new Set<string>();
+  for (const uri of workspace.documents.getUris()) {
+    for (const passage of workspace.markup.get(uri)?.passages ?? []) {
       for (const token of macroTokens(passage)) {
         if (token.isClose) inferred.add(token.name.toLowerCase());
       }
     }
-    // Retain unknown custom-container formatting without overriding a known role.
-    return name => known.get(name.toLowerCase()) ?? inferred.has(name.toLowerCase());
-  } finally {
-    workspace.dispose();
   }
+  // Retain unknown custom-container formatting without overriding a known role.
+  return name => known.get(name.toLowerCase()) ?? inferred.has(name.toLowerCase());
 }
 
 // ---------------------------------------------------------------------------
