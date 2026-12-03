@@ -1,7 +1,8 @@
 import { writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { resolveInputs, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
 
-import { formatDocument } from '../plugins/format.js';
+import { buildProjectIsBlock, formatDocument } from '../plugins/format.js';
 import { commonDirectory } from '../core/workspace/macro-sources.js';
 import { findSpindleTarget, findStoryFormat, skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
@@ -58,18 +59,20 @@ function parseArgs(args: string[]): FormatOptions {
 // ---------------------------------------------------------------------------
 
 export async function runFormat(args: string[]): Promise<number> {
-  const options = parseArgs(args);
-  const cwd = process.cwd();
-
-  let uniqueFiles: string[];
-  let texts: Map<string, string>;
   try {
-    uniqueFiles = await resolveInputs(options.patterns, cwd);
-    texts = readFileContents(uniqueFiles);
+    return await formatBatch(args);
   } catch (error) {
     console.error(`spindle-lsp format: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
   }
+}
+
+async function formatBatch(args: string[]): Promise<number> {
+  const options = parseArgs(args);
+  const cwd = process.cwd();
+
+  const uniqueFiles = await resolveInputs(options.patterns, cwd);
+  const texts = readFileContents(uniqueFiles);
 
   if (uniqueFiles.length === 0) {
     console.log('No files found');
@@ -90,6 +93,8 @@ export async function runFormat(args: string[]): Promise<number> {
   if (!target.supported) console.error(`Warning: ${unsupportedVersionMessage(target)}`);
 
   const formatOpts: FormatDocOptions = {};
+  const contents = new Map([...texts].map(([path, text]) => [pathToFileURL(path).href, text]));
+  formatOpts.isBlock = await buildProjectIsBlock(uniqueFiles, contents);
   if (options.maxLineLength !== null) {
     formatOpts.maxLineLength = options.maxLineLength;
   }
