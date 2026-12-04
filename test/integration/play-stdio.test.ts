@@ -11,6 +11,35 @@ let dist: DistBuild;
 beforeAll(() => { dist = buildDist(); }, 60_000);
 afterAll(() => dist?.dispose());
 
+it('returns every configured-parent error over stock MCP stdio and keeps the connection open (#366)', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'spindle-parent-stdio-'));
+  const client = new Client({ name: 'test', version: '0' });
+  const count = 1000;
+  writeFileSync(join(directory, 'package.json'), '{}');
+  writeFileSync(join(directory, 'spindle.config.json'), JSON.stringify({
+    macros: { restricted: { parents: Array.from({ length: count }, (_, i) => `AllowedParent${i}`) } },
+  }));
+  writeFileSync(join(directory, 'story.twee'), ':: StoryVariables\n:: Code [script]\n'
+    + 'Story.defineMacro({name:"restricted",render(){return "Hello";}});\n'
+    + ':: Start\n' + '{restricted}\n'.repeat(count));
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory, stderr: 'pipe',
+    }));
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'story.twee' } });
+    expect(result.isError).not.toBe(true);
+    const content = result.content as Array<{ type: string; text: string }>;
+    const diagnostics = JSON.parse(content[0].text) as Array<{ code: string; line: number }>;
+    expect(diagnostics.filter(d => d.code === 'SP107').map(d => d.line))
+      .toEqual(Array.from({ length: count }, (_, i) => 5 + i));
+    expect(JSON.stringify(result).length).toBeLessThan(500_000);
+    expect((await client.listTools()).tools.some(tool => tool.name === 'spindle_check')).toBe(true);
+  } finally {
+    await client.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it('returns every repeated include warning over stock MCP stdio and keeps the connection open (#359)', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'spindle-check-stdio-'));
   const client = new Client({ name: 'test', version: '0' });
