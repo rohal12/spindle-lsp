@@ -106,11 +106,12 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   const story = storyReport(workspace);
   for (const diagnostic of story.metadata.get(doc) ?? []) diagnostics.push(diagnostic);
   const { effective, destinations, getPassageNames } = story;
+  const parentReports: ParentReports = new Map();
   for (const passage of doc.passages) {
     if (!effective.has(passage.passage)) continue;
     attempt(() => markupDiagnostics(passage, story, workspace));
     attempt(() => variableDiagnostics(passage, story));
-    attempt(() => structureDiagnostics(passage, story, workspace));
+    attempt(() => structureDiagnostics(passage, story, workspace, parentReports));
     attempt(() => argumentDiagnostics(passage, workspace, getPassageNames));
     attempt(() => widgetDiagnostics(passage, story, workspace, destinations));
   }
@@ -626,7 +627,10 @@ interface Ancestor {
   element: boolean;
 }
 
-function structureDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
+/** Prepared once per parent array during a diagnostic pass, across passages. */
+type ParentReports = Map<readonly string[], { allowed: Set<string>; summary: string }>;
+
+function structureDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel, parentReports: ParentReports): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
   if (!passage.isMarkup) return diagnostics;
   const invocations = new Set(passage.invocations.map(token => token.start));
@@ -635,7 +639,7 @@ function structureDiagnostics(passage: PassageMarkup, story: StoryReport, worksp
     for (const node of nodes) {
       const token = node.token;
       if (token.type === 'macro' && !token.isClose) {
-        for (const diagnostic of parentDiagnostics(passage, token, ancestors, story, workspace, invocations.has(token.start))) diagnostics.push(diagnostic);
+        for (const diagnostic of parentDiagnostics(passage, token, ancestors, story, workspace, invocations.has(token.start), parentReports)) diagnostics.push(diagnostic);
         for (const diagnostic of childDiagnostics(passage, node, token, workspace)) diagnostics.push(diagnostic);
         for (const diagnostic of loopDiagnostics(passage, token, ancestors, workspace)) diagnostics.push(diagnostic);
       }
@@ -660,7 +664,7 @@ function structureDiagnostics(passage: PassageMarkup, story: StoryReport, worksp
 }
 
 /** SP107: a macro outside the parents the registry says it needs. */
-function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: readonly Ancestor[], story: StoryReport, workspace: WorkspaceModel, invocation: boolean): SpindleDiagnostic[] {
+function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: readonly Ancestor[], story: StoryReport, workspace: WorkspaceModel, invocation: boolean, parentReports: ParentReports): SpindleDiagnostic[] {
   const name = token.name.toLowerCase();
   // Builtin value children have supplemental metadata, rather than their own
   // builtin implementation. A discovered replacement loses their placement
@@ -674,8 +678,20 @@ function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors:
   // constraints stay here.
   if (story.toolingChildren.has(name)) return [];
 
-  const allowed = new Set(parents.map((parent) => parent.toLowerCase()));
-  const parentList = parents.join(', ');
+  let report = parentReports.get(parents);
+  if (!report) {
+    // Bound both the count and the length of displayed names: repeating a
+    // configured list at every call must not overwhelm diagnostic transports.
+    const sample = parents.slice(0, 5);
+    const names = sample.map(parent => parent.length > 64 ? parent.slice(0, 64) + '…' : parent).join(', ');
+    const omitted = parents.length - sample.length;
+    report = {
+      allowed: new Set(parents.map(parent => parent.toLowerCase())),
+      summary: names + (omitted ? `, and ${omitted} more parents` : ''),
+    };
+    parentReports.set(parents, report);
+  }
+  const { allowed, summary: parentList } = report;
   const range = passage.range(token.start, token.end);
   if (direct) {
     const parent = ancestors[ancestors.length - 1];
