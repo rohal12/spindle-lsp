@@ -1,5 +1,5 @@
 import { ErrorCodes, ResponseError } from 'vscode-languageserver';
-import type { Position, Range } from '../core/types.js';
+import type { Passage, Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { readStoryData } from '../core/workspace/story-data.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
@@ -262,8 +262,14 @@ function preserveEntryPassage(
   addEdit: (uri: string, range: Range, text: string) => void,
 ): void {
   const storyData = workspace.passages.getPassages('StoryData');
+  // Metadata may replace earlier declarations many times in one document.
+  // Index each document once rather than searching it for every declaration.
+  const byPassage = new Map<Passage, PassageMarkup>();
+  for (const uri of new Set(storyData.map(declaration => declaration.uri))) {
+    for (const passage of workspace.markup.get(uri)!.passages) byPassage.set(passage.passage, passage);
+  }
   for (const declaration of storyData) {
-    const passage = workspace.markup.get(declaration.uri)!.passages.find(p => p.passage === declaration)!;
+    const passage = byPassage.get(declaration)!;
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(passage.content);

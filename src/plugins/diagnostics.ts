@@ -999,6 +999,10 @@ function argumentDiagnostics(passage: PassageMarkup, workspace: WorkspaceModel, 
 // Widgets (SP301, SP302, SP303)
 // ---------------------------------------------------------------------------
 
+// Repeated includes must not repeat an unbounded list or an unbounded name.
+const WIDGET_SUMMARY_LIMIT = 5;
+const WIDGET_NAME_LIMIT = 80;
+
 /** SP301 (argument count of an invocation) and SP302 ({include} of a passage that defines widgets). */
 function widgetDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel, destinations: ReadonlyMap<string, Passage>): SpindleDiagnostic[] {
   if (!passage.isMarkup) return [];
@@ -1049,13 +1053,19 @@ function widgetDiagnostics(passage: PassageMarkup, story: StoryReport, workspace
     const include = includes[low - 1];
     if (!include || piece.offset >= include.end) continue;
 
-    const names = defined.map((name) => `{${name}}`).join(', ');
+    const sample = defined.slice(0, WIDGET_SUMMARY_LIMIT);
+    const names = sample.map(name => `{${name.length > WIDGET_NAME_LIMIT ? name.slice(0, WIDGET_NAME_LIMIT) + '…' : name}}`).join(', ');
+    const omitted = defined.length - sample.length;
+    const summary = names + (omitted ? `, and ${omitted} more widgets` : '');
+    const advice = defined[0].length <= WIDGET_NAME_LIMIT
+      ? `Invoke the widget instead, e.g. {${defined[0]}}.`
+      : 'Invoke a widget by name instead.';
     diagnostics.push(makeDiag(
       passage.range(include.start, include.end),
       DiagnosticCode.IncludeWidgetPassage,
-      `{include}: passage "${piece.name}" is tagged [widget] and defines ${names}. ` +
+      `{include}: passage "${piece.name}" is tagged [widget] and defines ${summary}. ` +
         `Including it does not invoke ${defined.length === 1 ? 'it' : 'them'}: {widget} definitions render nothing. ` +
-        `Invoke the widget instead, e.g. {${defined[0]}}.`,
+        advice,
     ));
   }
   return diagnostics;
