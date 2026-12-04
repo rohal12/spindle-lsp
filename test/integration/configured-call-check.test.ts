@@ -63,3 +63,26 @@ it('accepts parent-owned clauses with configured same-named macros in CLI and MC
   expect(JSON.parse(cli.stdout)).toEqual({ files: [] });
   expect(await checkProject('story.tw', undefined, dir)).toEqual({ results: [] });
 });
+
+it.each([
+  ['nested custom invocation', '{outer}<span>{OpTiOn}</span>{/outer}', 0],
+  ['custom invocation in a nested macro', '{outer}{nobr}{option}{/nobr}{/outer}', 0],
+  ['listbox values', '{listbox $choice}{option "yes"}{/listbox}', 0],
+  ['cycle values', '{cycle $choice}{option "yes"}{/cycle}', 0],
+  ['custom invocation outside its parent', '{option}', 1],
+] as const)('checks %s through the built CLI and MCP (#363, #364)', async (_name, body, status) => {
+  const dir = project({ option: { parents: ['outer'] } });
+  const file = join(dir, 'story.tw');
+  writeFileSync(file, ':: StoryVariables\r\n$choice = "yes"\r\n:: Macros [script]\r\n'
+    + 'Story.defineMacro({name:"outer",block:true,render(props,ctx){return ctx.renderNodes(props.children);}});\r\n'
+    + 'Story.defineMacro({name:"option",render(){return "Works";}});\r\n:: Start\r\n' + body);
+  const cli = spawnSync(process.execPath, [build.executable, 'check', file, '--format', 'json'], { cwd: dir, encoding: 'utf8' });
+  expect(cli.stderr).toBe('');
+  expect(cli.status).toBe(status);
+  const cliErrors = JSON.parse(cli.stdout).files.flatMap((entry: { diagnostics: unknown[] }) => entry.diagnostics);
+  const mcpErrors = (await checkProject('story.tw', undefined, dir)).results;
+  for (const errors of [cliErrors, mcpErrors]) {
+    if (status === 0) expect(errors).toEqual([]);
+    else expect(errors).toMatchObject([{ code: 'SP107', severity: 'error', message: 'Invalid: {option} can only be inside {outer}' }]);
+  }
+});
