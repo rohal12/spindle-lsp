@@ -30,6 +30,44 @@ function applyRename(
   return results;
 }
 
+describe('repeated StoryData during rename (#360)', () => {
+  it.each([128, 256])('reads passage identities linearly for %i metadata replacements', count => {
+    const text = ':: Hall\nHi\n' + ':: StoryData\n{}\n'.repeat(count)
+      + ':: StoryVariables\n:: Start\n[[Hall]]';
+    const ws = createWorkspace({ name: 'story.tw', content: text });
+    const uri = 'file:///story.tw';
+    try {
+      const passages = ws.markup.get(uri)!.passages;
+      let reads = 0;
+      for (const markup of passages) {
+        const passage = markup.passage;
+        Object.defineProperty(markup, 'passage', { get() { reads++; return passage; } });
+      }
+      const renamed = applyRename(ws, uri, { line: 0, character: 4 }, 'Lobby');
+      expect(renamed.get(uri)).toBe(text.replaceAll('Hall', 'Lobby'));
+      expect(reads).toBeLessThan(passages.length * 20);
+    } finally { ws.dispose(); }
+  });
+
+  it('preserves every entry replacement across documents and source updates', () => {
+    const first = ':: StoryData\n{}\n:: StoryData\n{"Start":"Start"}\n';
+    const second = ':: StoryData\n{"start":"Start"}\n:: Start\n[[Start]]';
+    const ws = createWorkspace(
+      { name: 'first.tw', content: first }, { name: 'second.tw', content: second },
+    );
+    try {
+      const uri = 'file:///second.tw';
+      const renamed = applyRename(ws, uri, { line: 2, character: 4 }, 'Opening');
+      expect(renamed.get('file:///first.tw')).toBe(first.replace('{}', '{"start":"Opening"}').replace('"Start":"Start"', '"Start":"Opening"'));
+      expect(renamed.get(uri)).toBe(second.replaceAll('Start', 'Opening'));
+      ws.documents.update('file:///first.tw', ':: StoryData\n{"start":"Elsewhere"}\n');
+      const updated = applyRename(ws, uri, { line: 2, character: 4 }, 'Opening');
+      expect(updated.has('file:///first.tw')).toBe(false);
+      expect(updated.get(uri)).toBe(second.replaceAll('Start', 'Opening'));
+    } finally { ws.dispose(); }
+  });
+});
+
 describe('variable redeclarations (#124)', () => {
   for (const [passage, sigil] of [['StoryVariables', '$'], ['StoryTransients', '%']] as const) {
     it.each([1, 2, 4])(`renames every ${passage} declaration from line %i`, line => {

@@ -727,6 +727,43 @@ describe('SP302: {include} of a [widget] passage', () => {
     expect(diags[0].message).toContain('{greet}, {bye}');
   });
 
+  it.each([100, 1000])('bounds %i repeated widget summaries without losing warnings or ranges (#359)', count => {
+    const text = ':: StoryVariables\n:: W [widget]\n'
+      + Array.from({ length: count }, (_, i) => `{widget "LongWidgetName${i}"}Hi{/widget}\n`).join('')
+      + ':: Start\n' + '{include "W"}\n'.repeat(count);
+    const workspace = createWorkspaceFrom({ name: 'story.tw', content: text });
+    try {
+      const all = computeDiagnostics('file:///story.tw', workspace);
+      const warnings = all.filter(d => d.code === 'SP302');
+      expect(warnings).toHaveLength(count);
+      expect(all.filter(d => d.code === 'SP303')).toHaveLength(count);
+      warnings.forEach((warning, i) => {
+        expect(warning.range).toEqual({
+          start: { line: count + 3 + i, character: 0 },
+          end: { line: count + 3 + i, character: 13 },
+        });
+        expect(warning.message).toContain('{LongWidgetName0}');
+        expect(warning.message).toContain(`${count - 5} more widgets`);
+      });
+      expect(JSON.stringify(all).length).toBeLessThan(count * 1200);
+    } finally { workspace.dispose(); }
+  });
+
+  it('bounds even a single very long widget name in repeated include warnings (#359)', () => {
+    const name = 'x'.repeat(30_000);
+    const workspace = createWorkspaceFrom({ name: 'story.tw', content:
+      `:: StoryVariables\n:: W [widget]\n{widget "${name}"}Hi{/widget}\n:: Start\n`
+      + '{include "W"}\n'.repeat(100),
+    });
+    try {
+      const all = computeDiagnostics('file:///story.tw', workspace);
+      const warnings = all.filter(d => d.code === 'SP302');
+      expect(warnings).toHaveLength(100);
+      expect(warnings.every(d => d.message.length < 1000)).toBe(true);
+      expect(JSON.stringify(all).length).toBeLessThan(250_000);
+    } finally { workspace.dispose(); }
+  });
+
   it('flags a single-quoted include with the inline flag after or before the name', () => {
     const diags = sp302(":: Start\n{include 'ActResist' inline}\n{include inline 'ActResist'}");
     expect(diags).toHaveLength(2);

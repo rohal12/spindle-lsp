@@ -11,6 +11,33 @@ let dist: DistBuild;
 beforeAll(() => { dist = buildDist(); }, 60_000);
 afterAll(() => dist?.dispose());
 
+it('returns every repeated include warning over stock MCP stdio and keeps the connection open (#359)', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'spindle-check-stdio-'));
+  const client = new Client({ name: 'test', version: '0' });
+  const count = 1000;
+  writeFileSync(join(directory, 'package.json'), '{}');
+  writeFileSync(join(directory, 'story.twee'), ':: StoryVariables\n:: W [widget]\n'
+    + Array.from({ length: count }, (_, i) => `{widget "LongWidgetName${i}"}Hi{/widget}\n`).join('')
+    + ':: Start\n' + '{include "W"}\n'.repeat(count));
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory, stderr: 'pipe',
+    }));
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'story.twee' } });
+    expect(result.isError).not.toBe(true);
+    const content = result.content as Array<{ type: string; text: string }>;
+    const diagnostics = JSON.parse(content[0].text) as Array<{ code: string; line: number }>;
+    expect(diagnostics.filter(d => d.code === 'SP302').map(d => d.line))
+      .toEqual(Array.from({ length: count }, (_, i) => count + 4 + i));
+    expect(diagnostics.filter(d => d.code === 'SP303')).toHaveLength(count);
+    expect(JSON.stringify(result).length).toBeLessThan(1_500_000);
+    expect((await client.listTools()).tools.some(tool => tool.name === 'spindle_check')).toBe(true);
+  } finally {
+    await client.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it('returns usable long action ids over stdio without padding expansion (#350)', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'spindle-play-stdio-'));
   const client = new Client({ name: 'test', version: '0' });
