@@ -629,12 +629,13 @@ interface Ancestor {
 function structureDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
   if (!passage.isMarkup) return diagnostics;
+  const invocations = new Set(passage.invocations.map(token => token.start));
 
   const visit = (nodes: readonly PairedNode[], ancestors: readonly Ancestor[]) => {
     for (const node of nodes) {
       const token = node.token;
       if (token.type === 'macro' && !token.isClose) {
-        for (const diagnostic of parentDiagnostics(passage, token, ancestors, story, workspace)) diagnostics.push(diagnostic);
+        for (const diagnostic of parentDiagnostics(passage, token, ancestors, story, workspace, invocations.has(token.start))) diagnostics.push(diagnostic);
         for (const diagnostic of childDiagnostics(passage, node, token, workspace)) diagnostics.push(diagnostic);
         for (const diagnostic of loopDiagnostics(passage, token, ancestors, workspace)) diagnostics.push(diagnostic);
       }
@@ -659,8 +660,13 @@ function structureDiagnostics(passage: PassageMarkup, story: StoryReport, worksp
 }
 
 /** SP107: a macro outside the parents the registry says it needs. */
-function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: readonly Ancestor[], story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
+function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: readonly Ancestor[], story: StoryReport, workspace: WorkspaceModel, invocation: boolean): SpindleDiagnostic[] {
   const name = token.name.toLowerCase();
+  // Builtin value children have supplemental metadata, rather than their own
+  // builtin implementation. A discovered replacement loses their placement
+  // rule, and its configured constraints apply only when it is invoked.
+  const direct = DIRECT_CHILD_MACROS.has(name) && !workspace.macros.hasDiscoveredMacro(name);
+  if (!invocation && !direct) return [];
   const parents = workspace.getEffectiveMacro(name)?.parents;
   if (!parents || parents.length === 0 || BRANCH_MACROS.has(name)) return [];
   // Tooling owns the sub-macros of discovered macros, also those of a
@@ -671,7 +677,7 @@ function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors:
   const allowed = new Set(parents.map((parent) => parent.toLowerCase()));
   const parentList = parents.join(', ');
   const range = passage.range(token.start, token.end);
-  if (DIRECT_CHILD_MACROS.has(name)) {
+  if (direct) {
     const parent = ancestors[ancestors.length - 1];
     if (parent && !parent.element && allowed.has(parent.name)) return [];
     const where = parent ? (parent.element ? `, not inside <${parent.name}>` : `, not inside {${parent.name}}`) : '';
