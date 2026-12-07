@@ -165,8 +165,10 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
       maxLineLength: options?.maxLineLength,
     });
     // Twee boundaries belong to the compiler, even inside code or markup.
-    // Formatting a body must never promote its text to a passage header.
-    const safeBody = body !== passage.body && parseTwee(body).passages.length > 0 ? passage.body : body;
+    // An invalid header can stop parsing before any passage is returned.
+    const parsedBody = body !== passage.body ? parseTwee(body) : undefined;
+    const safeBody = parsedBody && (parsedBody.passages.length > 0 || parsedBody.diagnostics.length > 0)
+      ? passage.body : body;
     resultLines.push(safeBody.replace(/\n$/, ''));
   }
 

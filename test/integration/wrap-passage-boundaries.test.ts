@@ -20,9 +20,11 @@ afterEach(() => rmSync(directory, { recursive: true, force: true }));
 
 for (const entrypoint of ['api', 'cli']) {
   for (const width of [9, 80]) {
-    it.each(['\n', '\r\n', '\r'].flatMap(eol => [false, true].map(existing => ({ eol, existing }))))(
-      `preserves compiler passage identities with ${entrypoint}, width ${width}, EOL $eol, existing target $existing (#377)`, async ({ eol, existing }) => {
-      const prose = width === 9 ? 'aaaa bbbb :: Hacked' : 'word '.repeat(16).trim() + ' :: Hacked';
+    it.each(['\n', '\r\n', '\r'].flatMap(eol =>
+      [false, true].flatMap(existing => [':: Hacked', '::'].map(header => ({ eol, existing, header }))),
+    ))(
+      `preserves compiler passage identities with ${entrypoint}, width ${width}, EOL $eol, existing target $existing, continuation $header (#377)`, async ({ eol, existing, header }) => {
+      const prose = (width === 9 ? 'aaaa bbbb' : 'word '.repeat(16).trim()) + ' ' + header;
       const source = [':: StoryVariables', ':: Start', prose, ...(existing ? [':: Hacked', 'Original'] : []), ''].join(eol);
       let output: string;
       if (entrypoint === 'api') output = await formatDocument(source, { maxLineLength: width });
@@ -36,7 +38,9 @@ for (const entrypoint of ['api', 'cli']) {
         output = readFileSync(file, 'utf8');
       }
       const before = parseTwee(source).passages;
-      const after = parseTwee(output).passages;
+      const parsed = parseTwee(output);
+      expect(parsed.diagnostics).toEqual([]);
+      const after = parsed.passages;
       expect(after.map(p => p.name)).toEqual(before.map(p => p.name));
       expect(after.map(p => p.text.trim())).toEqual(before.map(p => p.text.trim()));
       expect(output).toContain(prose);
