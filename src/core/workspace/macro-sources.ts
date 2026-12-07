@@ -100,7 +100,7 @@ export async function findProjectFiles(root: string, pattern: string): Promise<s
 }
 
 /** Whether `path` is `dir` or lies inside it (whole segments, not a string prefix). */
-function isWithin(path: string, dir: string): boolean {
+export function isWithin(path: string, dir: string): boolean {
   const rel = relative(dir, path);
   return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
@@ -137,11 +137,20 @@ export function findProjectRoot(dir: string): string {
  * Used by one-shot checks (CLI, MCP), which load these files for macro
  * discovery only.
  */
-export async function addProjectMacroSources(
+export function addProjectMacroSources(
   contents: Map<string, string>,
   dir: string,
 ): Promise<void> {
-  for (const filePath of await findMacroSourceFiles(findProjectRoot(dir))) {
+  return addProjectSources(contents, dir, MACRO_SOURCE_GLOB);
+}
+
+/** Add discovered project context without replacing explicitly supplied contents. */
+export async function addProjectSources(
+  contents: Map<string, string>,
+  dir: string,
+  pattern: string,
+): Promise<void> {
+  for (const filePath of await findProjectFiles(findProjectRoot(dir), pattern)) {
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
     try {

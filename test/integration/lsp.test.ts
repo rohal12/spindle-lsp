@@ -1202,6 +1202,49 @@ describe('Integration: LSP server over stdio', () => {
     expect(await documentSymbolNames(session, uri)).toEqual(['Unsaved']);
   });
 
+  it.each(['z-foreign', 'a-project-extra'])('removes a closed external story in %s and restores Spindle features (#373)', async sibling => {
+    const parent = makeTempWorkspace();
+    const dir = join(parent, 'a-project');
+    const external = join(parent, sibling);
+    mkdirSync(dir);
+    mkdirSync(external);
+    const story = ':: StoryData\n{"format":"Spindle"}\n:: StoryVariables\n:: Start\nHello\n';
+    const foreign = ':: StoryData\n{"format":"SugarCube"}\n:: ForeignOnly\nHello\n';
+    writeFileSync(join(dir, 'story.tw'), story);
+    writeFileSync(join(external, 'story.tw'), foreign);
+    const session = await startLsp(dir);
+    const symbols = () => session.conn.sendRequest('workspace/symbol', { query: '' });
+    const local = await symbols();
+    expect(local).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Start' })]));
+
+    const uri = uriFor(external, 'story.tw');
+    await didOpen(session, uri, foreign);
+    expect(await symbols()).toBeNull();
+    await didClose(session, uri);
+    expect(await symbols()).toEqual(local);
+    expect(await documentSymbolNames(session, uri)).toEqual([]);
+
+    for (const type of [1, 2] as const) {
+      await watchedFileChanged(session, uri, type);
+      expect(await symbols()).toEqual(local);
+    }
+  });
+
+  it('removes external macro definitions when their tab closes (#373)', async () => {
+    const dir = makeTempWorkspace({ 'story.tw': ':: StoryVariables\n:: Start\n{external}\n' });
+    const external = makeTempWorkspace({ 'macro.js': 'Story.defineMacro({name:"external",render(){}});' });
+    const session = await startLsp(dir);
+    const storyUri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(storyUri, hasCode('SP100'));
+    const uri = uriFor(external, 'macro.js');
+    const from = session.publishes.length;
+    await didOpen(session, uri, readFileSync(join(external, 'macro.js'), 'utf8'));
+    await session.waitForDiagnostics(storyUri, lacksCode('SP100'), from);
+    const closed = session.publishes.length;
+    await didClose(session, uri);
+    await session.waitForDiagnostics(storyUri, hasCode('SP100'), closed);
+  });
+
   it('ignores watched-file changes and deletions for open documents until didClose (#14)', async () => {
     const dir = makeTempWorkspace({
       'story.twee': ':: Disk\nOn disk.\n',
