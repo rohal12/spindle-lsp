@@ -4,6 +4,7 @@ import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js'
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
+import { addProjectSources, commonDirectory } from '../core/workspace/macro-sources.js';
 import { macroTokens } from '../core/markup/tokens.js';
 import { isMarkupPassage, isRuntimePassage, parsePassageHeader } from '../core/parsing/passage-parser.js';
 import { splitPassages, classifyPassage } from './format/segment.js';
@@ -52,7 +53,10 @@ export async function buildProjectIsBlock(
   files: string[],
   contents: Map<string, string>,
 ): Promise<(name: string) => boolean> {
-  const workspace = await createBatchWorkspace(files, contents);
+  // The selector limits writes, while sibling stories still define effective roles.
+  const sources = new Map(contents);
+  await addProjectSources(sources, commonDirectory(files), '**/*.{tw,twee}');
+  const workspace = await createBatchWorkspace(files, sources);
   try {
     return snapshotIsBlock(workspace);
   } finally {

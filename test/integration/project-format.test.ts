@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -23,9 +23,10 @@ const inline = 'Story.defineMacro({name:"if",render(){return "x";}});';
 const metadata = ':: StoryTitle\nProject formatting\n:: StoryData\n'
   + '{"ifid":"7E95B777-0E72-4603-AA57-049388D05756","format":"Spindle"}\n:: StoryVariables\n';
 
-async function formatBatch(entrypoint: string): Promise<void> {
+async function formatBatch(entrypoint: string, selector = '.'): Promise<void> {
   if (entrypoint === 'cli') {
-    for (const args of [['format', directory], ['format', '--check', directory]]) {
+    const path = selector === '.' ? directory : selector;
+    for (const args of [['format', path], ['format', '--check', path]]) {
       const result = spawnSync(process.execPath, [dist.executable, ...args], { cwd: directory, encoding: 'utf8' });
       expect(result.status, result.stderr + result.stdout).toBe(0);
     }
@@ -38,7 +39,7 @@ async function formatBatch(entrypoint: string): Promise<void> {
   }));
   try {
     for (const name of ['spindle_format', 'spindle_format_check']) {
-      const result = await client.callTool({ name, arguments: { path: '.' } });
+      const result = await client.callTool({ name, arguments: { path: selector } });
       expect(result.isError).not.toBe(true);
       if (name === 'spindle_format_check') {
         expect(JSON.parse((result.content as { text: string }[])[0].text).needsFormatting).toEqual([]);
@@ -75,6 +76,22 @@ it.each(['cli', 'mcp'].flatMap(entrypoint => definitions.map(([label, file, defi
   expect((await formatFiles('.', directory)).formatted).toBe(0);
 });
 
+it.each(['cli', 'mcp'].flatMap(entrypoint => definitions.map(([label, file, definition]) => ({
+  entrypoint, label, file, definition,
+}))))('uses unselected sibling $label through $entrypoint (#372)', async ({ entrypoint, file, definition }) => {
+  writeFileSync(join(directory, file), definition);
+  const source = metadata + ':: Start\n' + '{if}\n'.repeat(1000) + 'tail\n';
+  const story = join(directory, 'story.tw');
+  writeFileSync(story, source);
+
+  expect((await checkFormatting('story.tw', directory)).needsFormatting).toEqual([]);
+  await formatBatch(entrypoint, 'story.tw');
+  expect(readFileSync(story, 'utf8')).toBe(source);
+  expect(readFileSync(story, 'utf8').length).toBeLessThan(source.length + 100);
+  expect(await formatFiles('story.tw', directory)).toMatchObject({ formatted: 0, unchanged: 1 });
+  expect(readFileSync(join(directory, file), 'utf8')).toBe(definition);
+});
+
 it.each(['cli', 'mcp'])('retains effective source order and block widgets through %s (#354)', async entrypoint => {
   writeFileSync(join(directory, 'a.tw'), ':: First [script]\nStory.defineMacro({name:"if",block:true,render(){}});\n');
   writeFileSync(join(directory, 'z.tw'), `:: Last [script]\n${inline}\n`);
@@ -91,6 +108,36 @@ it.each(['cli', 'mcp'])('retains effective source order and block widgets throug
   writeFileSync(join(directory, 'story.tw'), ':: Start\n{if true}\ntext\n{/if}\n');
   await formatBatch(entrypoint);
   expect(readFileSync(join(directory, 'story.tw'), 'utf8')).toBe(':: Start\n{if true}\n  text\n{/if}\n');
+});
+
+it.each(['cli', 'mcp'])('loads ordered project context for a nested subset through %s (#372)', async entrypoint => {
+  mkdirSync(join(directory, 'chapters'));
+  const earlier = ':: Earlier [script]\nStory.defineMacro({name:"if",block:true,render(){}});\n';
+  const later = `:: Later [script]\n${inline}\n`;
+  writeFileSync(join(directory, 'a.tw'), earlier);
+  writeFileSync(join(directory, 'z.twee'), later);
+  const excluded = ':: Ignored [script]\nStory.defineMacro({name:"if",block:true,render(){}});\n';
+  for (const name of ['node_modules', 'dist', 'build', '.hidden']) {
+    mkdirSync(join(directory, name));
+    writeFileSync(join(directory, name, 'macros.tw'), excluded);
+  }
+  symlinkSync(join(directory, 'a.tw'), join(directory, 'zz-linked.tw'));
+  const story = join(directory, 'chapters', 'story.tw');
+  const source = ':: Start\n{if}\n{if}\ntail\n';
+  writeFileSync(story, source.replace('tail\n', 'tail   \n'));
+  expect((await checkFormatting('chapters/*.tw', directory)).needsFormatting).toEqual(['chapters/story.tw']);
+  await formatBatch(entrypoint, 'chapters/*.tw');
+  expect(readFileSync(story, 'utf8')).toBe(source);
+  expect(readFileSync(join(directory, 'a.tw'), 'utf8')).toBe(earlier);
+  expect(readFileSync(join(directory, 'z.twee'), 'utf8')).toBe(later);
+
+  // A later sibling container must also override an inline definition in the selected file.
+  writeFileSync(story, `:: Local [script]\n${inline}\n:: Start\n{if true}\ntext\n{/if}\n`);
+  writeFileSync(join(directory, 'z.twee'), excluded);
+  expect((await checkFormatting('chapters/*.tw', directory)).needsFormatting).toEqual(['chapters/story.tw']);
+  expect((await formatFiles('chapters/*.tw', directory)).files).toEqual(['chapters/story.tw']);
+  expect(readFileSync(story, 'utf8')).toContain(':: Start\n{if true}\n  text\n{/if}\n');
+  expect(readFileSync(join(directory, 'z.twee'), 'utf8')).toBe(excluded);
 });
 
 it('preserves the public runtime result for the two-file override (#354)', async () => {

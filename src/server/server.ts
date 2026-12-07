@@ -24,6 +24,7 @@ import {
   findMacroSourceFiles,
   findProjectFiles,
   isExcludedProjectFile,
+  isWithin,
 } from '../core/workspace/macro-sources.js';
 
 /**
@@ -207,6 +208,13 @@ export function startServer(args: string[]): void {
 
   // --- Document synchronization ---
 
+  /** Match automatic discovery when an editor buffer no longer owns a source. */
+  function canDiscoverWorkspaceFile(fsPath: string): boolean {
+    return (!workspaceRoot || isWithin(fsPath, workspaceRoot))
+      && !isExcludedProjectFile(fsPath, workspaceRoot)
+      && canDiscoverProjectPath(fsPath, workspaceRoot ?? dirname(fsPath));
+  }
+
   connection.onDidOpenTextDocument(({ textDocument }) => {
     const doc = TextDocument.create(
       textDocument.uri,
@@ -238,14 +246,11 @@ export function startServer(args: string[]): void {
   connection.onDidCloseTextDocument(({ textDocument }) => {
     documents.delete(textDocument.uri);
     if (workspace) {
-      // After the editor closes a tab the file may still exist on disk
-      // (e.g. it was loaded during the workspace scan).  Re-read from disk
-      // so its passages stay in the index; only truly remove if the file
-      // is gone.
+      // Retain discoverable workspace files from disk after their tab closes.
+      // External, excluded and linked files belong only to their open buffers.
       try {
         const fsPath = uriToFsPath(textDocument.uri);
-        if (isExcludedProjectFile(fsPath, workspaceRoot)
-          || !canDiscoverProjectPath(fsPath, workspaceRoot ?? dirname(fsPath))) {
+        if (!canDiscoverWorkspaceFile(fsPath)) {
           workspace.documents.close(textDocument.uri);
         } else {
           const text = readRegularFile(fsPath);
@@ -293,8 +298,7 @@ export function startServer(args: string[]): void {
       // Match the scan's exclusions, including links in any ancestor directory.
       // Remove an old automatic entry if its path became a link since ingestion.
       const fsPath = uriToFsPath(change.uri);
-      if (isExcludedProjectFile(fsPath, workspaceRoot)
-        || !canDiscoverProjectPath(fsPath, workspaceRoot ?? dirname(fsPath))) {
+      if (!canDiscoverWorkspaceFile(fsPath)) {
         workspace.documents.close(change.uri);
         continue;
       }
