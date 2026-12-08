@@ -117,3 +117,39 @@ it('ignores excluded or linked replacements and respects source order beyond ten
   expect(context.format).toEqual({ name: undefined, isSpindle: true });
   expect(context.target.source).toBe('default');
 });
+
+it.each(['cli', 'api'].flatMap(entrypoint => ['0.50.0', '0.60.3'].map(version => ({ entrypoint, version }))))(
+  'resolves the installed version beside the selected files with ancestor config via $entrypoint, version=$version',
+  async ({ entrypoint, version }) => {
+    writeFileSync(join(directory, 'spindle.config.json'), JSON.stringify({ macros: { if: { container: false } } }));
+    const chapter = join(directory, 'chapter');
+    for (const [root, installed] of [[directory, version === '0.50.0' ? '0.60.3' : '0.50.0'], [chapter, version]]) {
+      const pkg = join(root, 'node_modules', '@rohal12', 'spindle');
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { '@rohal12/spindle': installed } }));
+      writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@rohal12/spindle', version: installed }));
+    }
+    const file = join(chapter, 'story.tw');
+    const source = metadata('Spindle') + ':: Start   \n{if true}\ntext\n{/if}\n';
+    writeFileSync(file, source);
+    const warning = `Spindle ${version} is older than 0.60.0`;
+    if (entrypoint === 'cli') {
+      for (const check of [true, false]) {
+        const result = spawnSync(process.execPath, [dist.executable, 'format', ...(check ? ['--check'] : []), file], {
+          cwd: directory, encoding: 'utf8',
+        });
+        expect(result.status, result.stderr + result.stdout).toBe(check ? 1 : 0);
+        expect(result.stderr.includes(warning)).toBe(version === '0.50.0');
+        if (version === '0.60.3') expect(result.stderr).not.toContain('older than');
+        if (check) expect(readFileSync(file, 'utf8')).toBe(source);
+      }
+    } else {
+      for (const run of [checkFormatting, formatFiles]) {
+        const result = await run(file, directory);
+        if (version === '0.50.0') expect(result.warning).toContain(warning);
+        else expect(result.warning).toBeUndefined();
+      }
+    }
+    expect(readFileSync(file, 'utf8')).toBe(source.replace('Start   ', 'Start'));
+  },
+);

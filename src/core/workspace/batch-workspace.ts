@@ -10,7 +10,8 @@ export async function createBatchWorkspace(
   const commonDir = commonDirectory(files);
   const configRoot = findConfigRoot(commonDir);
   const config = loadConfigFromDisk(configRoot);
-  const workspace = new WorkspaceModel({ workspaceRoot: configRoot });
+  // An ancestor config must not bypass a nearer project Spindle installation.
+  const workspace = new WorkspaceModel({ workspaceRoot: commonDir });
   try {
     // Configure macros before initialization builds markup and usage indices.
     workspace.macros.loadConfig(config.macros);
