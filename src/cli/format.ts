@@ -2,9 +2,8 @@ import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolveInputs, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
 
-import { buildProjectIsBlock, formatDocument } from '../plugins/format.js';
-import { commonDirectory } from '../core/workspace/macro-sources.js';
-import { findSpindleTarget, findStoryFormat, skippedFormatNote } from '../core/workspace/story-format.js';
+import { buildProjectFormatContext, formatDocument } from '../plugins/format.js';
+import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import type { FormatOptions as FormatDocOptions } from '../plugins/format.js';
 
@@ -79,9 +78,9 @@ async function formatBatch(args: string[]): Promise<number> {
     return 0;
   }
 
-  // Leave a story in another format alone: Spindle's formatting rules
-  // could corrupt it. Its StoryData is among the files or in their project.
-  const storyFormat = await findStoryFormat(texts.values(), commonDirectory(uniqueFiles));
+  const contents = new Map([...texts].map(([path, text]) => [pathToFileURL(path).href, text]));
+  const { format: storyFormat, target, isBlock } = await buildProjectFormatContext(uniqueFiles, contents);
+  // The project's effective StoryData authorizes formatting, even for a subset.
   if (!storyFormat.isSpindle) {
     console.error(skippedFormatNote(storyFormat));
     return 0;
@@ -89,12 +88,9 @@ async function formatBatch(args: string[]): Promise<number> {
 
   // Spindle reads the markup by the rules of its release: say so when the
   // project's is older than the one this formatter follows
-  const target = await findSpindleTarget(texts.values(), commonDirectory(uniqueFiles));
   if (!target.supported) console.error(`Warning: ${unsupportedVersionMessage(target)}`);
 
-  const formatOpts: FormatDocOptions = {};
-  const contents = new Map([...texts].map(([path, text]) => [pathToFileURL(path).href, text]));
-  formatOpts.isBlock = await buildProjectIsBlock(uniqueFiles, contents);
+  const formatOpts: FormatDocOptions = { isBlock };
   if (options.maxLineLength !== null) {
     formatOpts.maxLineLength = options.maxLineLength;
   }
