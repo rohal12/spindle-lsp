@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { commonDirectory } from '../core/workspace/macro-sources.js';
 import { computeDiagnostics } from '../plugins/diagnostics.js';
-import { buildProjectIsBlock, formatDocument } from '../plugins/format.js';
-import { findSpindleTarget, findStoryFormat, skippedFormatNote } from '../core/workspace/story-format.js';
+import { buildProjectFormatContext, formatDocument } from '../plugins/format.js';
+import { findStoryFormat, skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import type { Diagnostic } from '../core/types.js';
 import { PlaySessions } from './play/sessions.js';
@@ -49,15 +49,6 @@ async function skippedReason(
 ): Promise<string | undefined> {
   const format = await findStoryFormat(fileContents.values(), commonDirectory(files));
   return format.isSpindle ? undefined : skippedFormatNote(format);
-}
-
-/**
- * A warning when the project's Spindle is older than the oldest supported
- * release (see findSpindleTarget), else undefined.
- */
-async function versionWarning(contents: Map<string, string>, files: string[]): Promise<string | undefined> {
-  const target = await findSpindleTarget(contents.values(), commonDirectory(files));
-  return target.supported ? undefined : unsupportedVersionMessage(target);
 }
 
 /** A diagnostic as returned by the `spindle_check` tool. */
@@ -200,11 +191,9 @@ async function visitFormattedFiles(
   const files = await resolveFiles(pattern, cwd);
   if (files.length === 0) return {};
   const contents = readFiles(files);
-  const skipped = await skippedReason(contents, files);
-  if (skipped) return { skipped };
-
-  const warning = await versionWarning(contents, files);
-  const isBlock = await buildProjectIsBlock(files, contents);
+  const { format, target, isBlock } = await buildProjectFormatContext(files, contents);
+  if (!format.isSpindle) return { skipped: skippedFormatNote(format) };
+  const warning = target.supported ? undefined : unsupportedVersionMessage(target);
 
   for (const filePath of files) {
     const text = contents.get(pathToFileURL(filePath).toString());
