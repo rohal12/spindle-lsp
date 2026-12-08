@@ -167,7 +167,9 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
     // Twee boundaries belong to the compiler, even inside code or markup.
     // An invalid header can stop parsing before any passage is returned.
     const parsedBody = body !== passage.body ? parseTwee(body) : undefined;
-    const safeBody = parsedBody && (parsedBody.passages.length > 0 || parsedBody.diagnostics.length > 0)
+    const introducesDiagnostic = parsedBody && parsedBody.diagnostics.length > 0
+      && parseTwee(passage.body).diagnostics.length === 0;
+    const safeBody = parsedBody && (parsedBody.passages.length > 0 || introducesDiagnostic)
       ? passage.body : body;
     resultLines.push(safeBody.replace(/\n$/, ''));
   }
