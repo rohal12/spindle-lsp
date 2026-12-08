@@ -1,4 +1,5 @@
 import { splitLines } from '../core/text.js';
+import { createRequire as createFormatRequire } from 'node:module';
 import type { Range } from '../core/types.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { formatPassage } from '@rohal12/spindle/tooling';
@@ -121,6 +122,7 @@ function dominantEol(text: string): string {
 }
 
 async function formatLf(text: string, options?: FormatOptions): Promise<string> {
+  const { parseTwee } = createFormatRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const isBlock = options?.isBlock ?? buildDefaultIsBlock(text);
   const isDedentingSubMacro = options?.isDedentingSubMacro
     ?? ((name: string) => DEFAULT_DEDENTING.has(name.toLowerCase()));
@@ -162,7 +164,14 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
       isDedentingSubMacro,
       maxLineLength: options?.maxLineLength,
     });
-    resultLines.push(body.replace(/\n$/, ''));
+    // Twee boundaries belong to the compiler, even inside code or markup.
+    // An invalid header can stop parsing before any passage is returned.
+    const parsedBody = body !== passage.body ? parseTwee(body) : undefined;
+    const introducesDiagnostic = parsedBody && parsedBody.diagnostics.length > 0
+      && parseTwee(passage.body).diagnostics.length === 0;
+    const safeBody = parsedBody && (parsedBody.passages.length > 0 || introducesDiagnostic)
+      ? passage.body : body;
+    resultLines.push(safeBody.replace(/\n$/, ''));
   }
 
   return resultLines.join('\n').replace(/\n*$/, '\n');
