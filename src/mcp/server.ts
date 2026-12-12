@@ -7,10 +7,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
-import { commonDirectory } from '../core/workspace/macro-sources.js';
 import { computeDiagnostics } from '../plugins/diagnostics.js';
 import { buildProjectFormatContext, formatDocument } from '../plugins/format.js';
-import { findStoryFormat, skippedFormatNote } from '../core/workspace/story-format.js';
+import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import type { Diagnostic } from '../core/types.js';
 import { PlaySessions } from './play/sessions.js';
@@ -36,19 +35,6 @@ function filterBySeverity(
 /** Read the batch atomically before analysis; the SDK reports thrown I/O errors as tool errors. */
 function readFiles(files: string[]): Map<string, string> {
   return new Map([...readFileContents(files)].map(([path, text]) => [pathToFileURL(path).toString(), text]));
-}
-
-/**
- * Why the files of a story in another format are skipped, or undefined for
- * a Spindle story. The format comes from the StoryData among the files, or
- * else from the project they belong to.
- */
-async function skippedReason(
-  fileContents: Map<string, string>,
-  files: string[],
-): Promise<string | undefined> {
-  const format = await findStoryFormat(fileContents.values(), commonDirectory(files));
-  return format.isSpindle ? undefined : skippedFormatNote(format);
 }
 
 /** A diagnostic as returned by the `spindle_check` tool. */
@@ -86,12 +72,12 @@ export async function checkProject(
   if (files.length === 0) return { results: [] };
 
   const fileContents = readFiles(files);
-  const skipped = await skippedReason(fileContents, files);
-  if (skipped) return { results: [], skipped };
-
   const workspace = await createBatchWorkspace(files, fileContents);
 
   try {
+    if (!workspace.isSpindleProject()) {
+      return { results: [], skipped: skippedFormatNote({ name: workspace.storyFormat, isSpindle: false }) };
+    }
     const results: CheckResult[] = [];
 
     for (const filePath of files) {
