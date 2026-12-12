@@ -1,7 +1,7 @@
 import { ErrorCodes, ResponseError } from 'vscode-languageserver';
 import type { Passage, Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
-import { readStoryData } from '../core/workspace/story-data.js';
+import { normalizeStoryData, readStoryData } from '../core/workspace/story-data.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { lexJs, parseBoundVariable, parseCode, parseDeclarations, passagePieces, pieceOffset, type Piece, type BoundVariable } from '@rohal12/spindle/tooling';
 import { collectVariableReferences } from '../core/parsing/executable-refs.js';
@@ -272,7 +272,7 @@ function preserveEntryPassage(
     const passage = byPassage.get(declaration)!;
     let data: Record<string, unknown>;
     try {
-      data = JSON.parse(passage.content);
+      data = JSON.parse(normalizeStoryData(passage.content));
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
     } catch {
       throw new RenameError('Cannot preserve the entry passage: StoryData must contain a valid JSON object.').at(declaration.uri, declaration.nameRange);

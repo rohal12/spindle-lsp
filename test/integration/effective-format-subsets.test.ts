@@ -25,6 +25,38 @@ const metadata = (format: string, version = '0.60.0') =>
   `:: StoryData\n${JSON.stringify({ format, 'format-version': version })}\n`;
 const skipped = 'Skipped: story format is SugarCube, not Spindle';
 
+it.each([' \t', '\u00a0', '\u0085'])('protects foreign literals across CLI and MCP with StoryData whitespace %j (#386)', async space => {
+  const file = join(directory, 'story.tw');
+  const source = `:: StoryData\n${space}{"format":"SugarCube"}${space}\n:: Start\n<<print \`a\n   b\`>>\n`;
+  writeFileSync(file, source);
+  const builder = new StoryBuilder();
+  for (const passage of parseTwee(source).passages) builder.add(passage, []);
+  expect(builder.build().twine2.format).toBe('SugarCube');
+  for (const check of [true, false]) {
+    const result = spawnSync(process.execPath, [dist.executable, 'format', ...(check ? ['--check'] : []), file], {
+      cwd: directory, encoding: 'utf8',
+    });
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+    expect(result.stderr).toContain(skipped);
+    expect(readFileSync(file, 'utf8')).toBe(source);
+  }
+  expect(await checkFormatting('story.tw', directory)).toEqual({ needsFormatting: [], alreadyFormatted: [], skipped });
+  expect(await formatFiles('story.tw', directory)).toEqual({ formatted: 0, unchanged: 0, files: [], skipped });
+  const client = new Client({ name: 'storydata-whitespace-regression', version: '0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory,
+    env: { ...process.env } as Record<string, string>, stderr: 'ignore',
+  }));
+  try {
+    for (const name of ['spindle_format_check', 'spindle_format', 'spindle_check']) {
+      const result = await client.callTool({ name, arguments: { path: 'story.tw' } });
+      expect(result.isError).not.toBe(true);
+      expect((result.content as { text: string }[]).map(c => c.text).join('\n')).toContain(skipped);
+      expect(readFileSync(file, 'utf8')).toBe(source);
+    }
+  } finally { await client.close(); }
+});
+
 it.each(['cli', 'mcp', 'api'].flatMap(entrypoint =>
   ['a.tw', 'chapters/*.tw', 'chapters'].flatMap(selector =>
     [false, true].map(foreign => ({ entrypoint, selector, foreign }))),
