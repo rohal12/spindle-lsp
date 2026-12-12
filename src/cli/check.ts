@@ -2,12 +2,12 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveInputs, readFileContents } from '../core/workspace/file-inputs.js';
 
-import { WorkspaceModel } from '../core/workspace/workspace-model.js';
+import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { computeDiagnostics } from '../plugins/diagnostics.js';
 import type { DiagnosticOptions } from '../plugins/diagnostics.js';
 import { loadConfigFromDisk, loadConfigFile, findConfigRoot } from '../core/workspace/config-loader.js';
 import type { SpindleProjectConfig } from '../core/workspace/config-loader.js';
-import { addProjectMacroSources, commonDirectory } from '../core/workspace/macro-sources.js';
+import { commonDirectory } from '../core/workspace/macro-sources.js';
 import { findStoryFormat, skippedFormatNote } from '../core/workspace/story-format.js';
 import type { Diagnostic } from '../core/types.js';
 import { formatPretty } from './reporters/pretty.js';
@@ -185,18 +185,8 @@ export async function runCheck(args: string[]): Promise<number> {
     return 0;
   }
 
-  // Create the workspace. JS/TS files defining custom macros
-  // (Story.defineMacro) are loaded for discovery only — they are not
-  // checked. Search the project containing the checked files (independent
-  // of the cwd).
-  const workspace = new WorkspaceModel({ workspaceRoot: commonDir });
-  // Configure macros before initialization builds markup and usage indices.
-  if (Object.keys(projectConfig.macros).length > 0) {
-    workspace.macros.loadConfig(projectConfig.macros);
-  }
-  const workspaceContents = new Map(fileContents);
-  await addProjectMacroSources(workspaceContents, commonDir);
-  workspace.initialize(workspaceContents);
+  // Analyze the complete story, while reporting only the selected files below.
+  const workspace = await createBatchWorkspace(uniqueFiles, fileContents, projectConfig);
 
   // Compute diagnostics for each file
   const diagOptions: DiagnosticOptions = {};

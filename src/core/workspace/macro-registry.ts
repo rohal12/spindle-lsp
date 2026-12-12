@@ -49,11 +49,17 @@ export type DiscoveredMacroEntry = Omit<DiscoveredMacro, 'nameStart' | 'nameEnd'
 export class MacroRegistry {
   private macros = new Map<string, MacroInfo>();
 
+  /** Companion descriptions do not define runtime implementations. */
+  private metadataCompanions = new Set<string>();
+
   /** Entries as they were before the current user config was applied (undefined = absent). */
   private configSnapshot = new Map<string, MacroInfo | undefined>();
 
   /** Tier 3: macros discovered from Story.defineMacro() calls, keyed by lowercase name. */
   private discovered = new Map<string, Partial<MacroInfo> & { name: string }>();
+
+  /** Companion names exposed to editor features, independently of implementations. */
+  private discoveredCompanions = new Map<string, { name: string; parents: string[] }>();
 
   /** Called after the set of macros or their metadata changed. */
   onChange: (() => void) | undefined;
@@ -68,6 +74,7 @@ export class MacroRegistry {
    */
   loadBuiltins(): void {
     for (const m of builtinMacros) {
+      this.metadataCompanions.delete(m.name.toLowerCase());
       this.macros.set(m.name.toLowerCase(), {
         name: m.name,
         block: m.block,
@@ -87,7 +94,7 @@ export class MacroRegistry {
    * The `container` field maps to `block` on MacroInfo.
    */
   loadSupplements(supplements: Record<string, SupplementEntry>): void {
-    this.mergeEntries(supplements);
+    this.mergeEntries(supplements, true);
     this.onChange?.();
   }
 
@@ -134,6 +141,7 @@ export class MacroRegistry {
    */
   setDiscoveredMacros(macros: readonly DiscoveredMacroEntry[]): void {
     this.discovered.clear();
+    this.discoveredCompanions.clear();
 
     for (const m of macros) {
       this.discovered.set(m.name.toLowerCase(), {
@@ -149,17 +157,13 @@ export class MacroRegistry {
       });
     }
 
-    // Only surviving definitions register companions. Snapshot the entries
-    // before adding children so superseded parents cannot leave stale names.
-    for (const m of [...this.discovered.values()]) {
+    // Only surviving definitions register companions. Keep these separate:
+    // a companion name alone must not replace a standalone implementation.
+    for (const m of this.discovered.values()) {
       for (const sub of m.subMacros ?? []) {
         const key = sub.toLowerCase();
-        const existing = this.discovered.get(key);
-        if (existing) {
-          existing.parents = [...(existing.parents ?? []), m.name];
-        } else {
-          this.discovered.set(key, { name: sub, block: false, subMacros: [], source: 'user', parents: [m.name] });
-        }
+        const existing = this.discoveredCompanions.get(key);
+        this.discoveredCompanions.set(key, { name: sub, parents: [...(existing?.parents ?? []), m.name] });
       }
     }
     this.onChange?.();
@@ -168,6 +172,7 @@ export class MacroRegistry {
   /** Add or replace a single macro entry. */
   addMacro(info: Partial<MacroInfo> & { name: string }): void {
     const key = info.name.toLowerCase();
+    this.metadataCompanions.delete(key);
     const existing = this.macros.get(key);
     this.macros.set(key, {
       name: info.name,
@@ -216,7 +221,15 @@ export class MacroRegistry {
 
   /** The macros as the tooling API reads them (`passagePieces`, `validateStoryMarkup`). */
   toolingMacros(): ToolingMacro[] {
-    return this.getAllMacros().map((m) => ({
+    return this.getAllMacros().filter(m => {
+      const key = m.name.toLowerCase();
+      if (this.discovered.has(key)) return true;
+      if (!this.macros.has(key) || this.metadataCompanions.has(key)) return false;
+      // A config-only parent constraint describes a companion when discovery
+      // supplies its owning implementation. Without that owner it still makes
+      // the name known, and the configured constraint is checked by the LSP.
+      return !this.discoveredCompanions.has(key) || !this.configEntries.get(key)?.parents?.length;
+    }).map((m) => ({
       name: m.name,
       source: m.source,
       block: m.block,
@@ -270,7 +283,7 @@ export class MacroRegistry {
 
   /** Get all registered macros. */
   getAllMacros(): MacroInfo[] {
-    const keys = new Set([...this.macros.keys(), ...this.discovered.keys()]);
+    const keys = new Set([...this.macros.keys(), ...this.discovered.keys(), ...this.discoveredCompanions.keys()]);
     return Array.from(keys, key => this.resolve(key)!);
   }
 
@@ -282,7 +295,19 @@ export class MacroRegistry {
   private resolve(key: string): MacroInfo | undefined {
     const base = this.macros.get(key);
     const found = this.discovered.get(key);
-    if (!found) return base;
+    const companion = this.discoveredCompanions.get(key);
+    const parents = companion?.parents;
+    if (!found) {
+      if (!parents) return base;
+      return {
+        name: companion!.name,
+        block: false,
+        subMacros: [],
+        source: 'user',
+        ...base,
+        parents: [...(base?.parents ?? []), ...parents],
+      };
+    }
 
     const info: MacroInfo = {
       name: found.name,
@@ -295,7 +320,7 @@ export class MacroRegistry {
       description: found.description,
       // A definition replaces the macro it names, parameters included
       parameterDefs: found.parameterDefs,
-      parents: found.parents,
+      parents,
     };
 
     const config = this.configEntries.get(key);
@@ -305,7 +330,7 @@ export class MacroRegistry {
   }
 
   /** Merge a set of supplement/config entries into the registry. */
-  private mergeEntries(entries: Record<string, SupplementEntry>): void {
+  private mergeEntries(entries: Record<string, SupplementEntry>, supplement = false): void {
     for (const [rawKey, entry] of Object.entries(entries)) {
       const key = rawKey.toLowerCase();
       const existing = this.macros.get(key);
@@ -315,6 +340,8 @@ export class MacroRegistry {
         applySupplement(existing, entry);
       } else {
         // Create a new entry from the supplement
+        if (supplement && entry.parents?.length) this.metadataCompanions.add(key);
+        else this.metadataCompanions.delete(key);
         this.macros.set(key, {
           name: entry.name ?? rawKey,
           block: entry.container ?? false,

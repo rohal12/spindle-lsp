@@ -118,7 +118,7 @@ export class MarkupCursor {
         view: piece,
         tokens: piece.tokens,
         errors: piece.errors,
-        nodes: () => pairMarkup(piece.tokens, { isBlock: name => this.workspace.isContainer(name), source: content }).nodes,
+        nodes: () => pairMarkup(piece.tokens, { macros: passage.doc.context.macros, isBlock: name => this.workspace.isContainer(name), source: content }).nodes,
       });
     }
     return (this.cachedRegions = regions.reverse());

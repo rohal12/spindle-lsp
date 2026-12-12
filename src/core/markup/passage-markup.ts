@@ -133,6 +133,7 @@ export class PassageMarkup {
   /** The tree of paired tokens, and what does not pair. */
   get pairing(): { nodes: PairedNode[]; errors: PairingError[] } {
     return (this.cachedPairing ??= pairMarkup(this.tokens, {
+      macros: this.doc.context.macros,
       isBlock: (name) => this.doc.context.isBlock(name),
       source: this.content,
     }));

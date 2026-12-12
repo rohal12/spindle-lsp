@@ -82,7 +82,7 @@ export interface WidgetDef {
   /** Complete runtime definition, including parameter roles unknown to older public type declarations. */
   tooling: import('@rohal12/spindle/tooling').WidgetDefinition;
   name: string;
-  /** Declared parameters including their sigil, e.g. `@name`, `$x`, `_y`. */
+  /** Positional invocation parameters, including their sigil; declarations remain in tooling. */
   params: string[];
   uri: string;
   /** Range of the whole `{widget ...}` opening tag. */

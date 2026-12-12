@@ -1,4 +1,4 @@
-import { effectiveWidgetDefinitions, type ToolingMacro, type WidgetDefinition } from '@rohal12/spindle/tooling';
+import { effectiveWidgetDefinitions, widgetInvocation, type ToolingMacro, type WidgetDefinition } from '@rohal12/spindle/tooling';
 import type { Position, WidgetDef } from '../types.js';
 import type { PassageMarkup } from '../markup/passage-markup.js';
 import { widgetSources } from '../markup/widgets.js';
@@ -38,7 +38,7 @@ export class WidgetRegistry {
     const located = (definition: WidgetDefinition, markup: PassageMarkup): WidgetDef => ({
       tooling: definition,
       name: definition.name,
-      params: definition.params,
+      params: widgetInvocation(definition).params,
       uri: markup.passage.uri,
       range: markup.range(definition.start, definition.end),
       nameRange: markup.range(definition.nameStart, definition.nameEnd),
