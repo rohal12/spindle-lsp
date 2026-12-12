@@ -8,7 +8,7 @@ import type { DiagnosticOptions } from '../plugins/diagnostics.js';
 import { loadConfigFromDisk, loadConfigFile, findConfigRoot } from '../core/workspace/config-loader.js';
 import type { SpindleProjectConfig } from '../core/workspace/config-loader.js';
 import { commonDirectory } from '../core/workspace/macro-sources.js';
-import { findStoryFormat, skippedFormatNote } from '../core/workspace/story-format.js';
+import { skippedFormatNote } from '../core/workspace/story-format.js';
 import type { Diagnostic } from '../core/types.js';
 import { formatPretty } from './reporters/pretty.js';
 import { formatJson } from './reporters/json.js';
@@ -176,49 +176,49 @@ export async function runCheck(args: string[]): Promise<number> {
   // Load files
   const fileContents = new Map([...contents].map(([path, text]) => [pathToFileURL(path).toString(), text]));
 
-  // Spindle's rules do not apply to a story in another format: report
-  // nothing (the reporters still print their empty output) and say why.
-  const storyFormat = await findStoryFormat(fileContents.values(), commonDir);
-  if (!storyFormat.isSpindle) {
-    console.error(skippedFormatNote(storyFormat));
-    report(options.format, []);
-    return 0;
-  }
-
   // Analyze the complete story, while reporting only the selected files below.
   const workspace = await createBatchWorkspace(uniqueFiles, fileContents, projectConfig);
 
-  // Compute diagnostics for each file
-  const diagOptions: DiagnosticOptions = {};
-  if (options.maxLineLength !== null) {
-    diagOptions.maxLineLength = options.maxLineLength;
-  }
-
-  const allResults: Array<{ uri: string; diagnostics: Diagnostic[] }> = [];
-  let hasErrors = false;
-
-  for (const uri of fileContents.keys()) {
-    let diags = computeDiagnostics(uri, workspace, diagOptions);
-
-    // Filter by severity if specified
-    if (options.severity) {
-      diags = filterBySeverity(diags, options.severity);
+  try {
+    // Spindle's rules do not apply to a story in another format: report
+    // nothing (the reporters still print their empty output) and say why.
+    if (!workspace.isSpindleProject()) {
+      console.error(skippedFormatNote({ name: workspace.storyFormat, isSpindle: false }));
+      report(options.format, []);
+      return 0;
     }
 
-    if (diags.length > 0) {
-      allResults.push({ uri, diagnostics: diags });
-      if (diags.some(d => d.severity === 'error')) {
-        hasErrors = true;
+    // Compute diagnostics for each file
+    const diagOptions: DiagnosticOptions = {};
+    if (options.maxLineLength !== null) {
+      diagOptions.maxLineLength = options.maxLineLength;
+    }
+
+    const allResults: Array<{ uri: string; diagnostics: Diagnostic[] }> = [];
+    let hasErrors = false;
+
+    for (const uri of fileContents.keys()) {
+      let diags = computeDiagnostics(uri, workspace, diagOptions);
+
+      // Filter by severity if specified
+      if (options.severity) {
+        diags = filterBySeverity(diags, options.severity);
+      }
+
+      if (diags.length > 0) {
+        allResults.push({ uri, diagnostics: diags });
+        if (diags.some(d => d.severity === 'error')) {
+          hasErrors = true;
+        }
       }
     }
+
+    report(options.format, allResults);
+
+    return hasErrors ? 1 : 0;
+  } finally {
+    workspace.dispose();
   }
-
-  report(options.format, allResults);
-
-  // Cleanup
-  workspace.dispose();
-
-  return hasErrors ? 1 : 0;
 }
 
 /** Print the results with the chosen reporter. */
