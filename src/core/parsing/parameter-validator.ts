@@ -584,6 +584,17 @@ function isFail(s: CrawlStatus): boolean {
 }
 
 const VALIDATE_LIMIT = 2000;
+// Bound aggregate work and retained result/warning entries, including across
+// variants. Counting only memoized starting positions misses repeated suffixes
+// and the cross-products built before endpoint deduplication.
+class ValidationBudget {
+  private remaining = 100_000;
+
+  spend(amount = 1): void {
+    if (amount > this.remaining) throw new Error('Validation work limit exceeded');
+    this.remaining -= amount;
+  }
+}
 const CORRECT_TYPE_RANK = 1;
 const CORRECT_RANK = 2;
 
@@ -592,14 +603,19 @@ function crawlValidate(
   args: Arg[],
   startIndex: number,
   state?: StateInfo,
+  budget = new ValidationBudget(),
 ): CrawlResult {
   const memo = new Map<Format, Map<number, CrawlResult[]>>();
 
   function append(left: CrawlResult, right: CrawlResult): CrawlResult {
+    // Charge before concat allocates: even a single repeated passage parameter
+    // can retain quadratically many warning references in its endpoints.
+    budget.spend(1 + left.warnings.length + right.warnings.length);
     return { ...right, rank: left.rank + right.rank, warnings: left.warnings.concat(right.warnings) };
   }
 
   function follow(left: CrawlResult[], right: Format): CrawlResult[] {
+    budget.spend(left.length);
     return left.flatMap(matched => isFail(matched.status)
       ? [matched]
       : crawl(right, matched.argIndex).map(result => append(matched, result)));
@@ -609,6 +625,7 @@ function crawlValidate(
   // position have the same possible continuations; keep the first one's
   // warnings and branch preference, without exponentially revisiting it.
   function crawl(fmt: Format, argIdx: number): CrawlResult[] {
+    budget.spend();
     let positions = memo.get(fmt);
     if (!positions) memo.set(fmt, positions = new Map());
     const cached = positions.get(argIdx);
@@ -620,10 +637,12 @@ function crawlValidate(
     }
     const unique = new Map<number | 'failure', CrawlResult>();
     for (const result of match(fmt, argIdx)) {
+      budget.spend();
       const key = isFail(result.status) ? 'failure' : result.argIndex;
       const previous = unique.get(key);
       if (!previous || (key === 'failure' && result.rank > previous.rank)) unique.set(key, result);
     }
+    budget.spend(unique.size);
     const results = [...unique.values()];
     positions.set(argIdx, results);
     return results;
@@ -633,7 +652,9 @@ function crawlValidate(
     switch (fmt.kind) {
       case FormatKind.MaybeNext: {
         const left = fmt.left ? crawl(fmt.left, argIdx) : [makeSuccess(argIdx, 0)];
-        return [...follow(left, fmt.right), ...left];
+        const followed = follow(left, fmt.right);
+        budget.spend(followed.length + left.length);
+        return [...followed, ...left];
       }
 
       case FormatKind.AndNext: {
@@ -641,7 +662,10 @@ function crawlValidate(
       }
 
       case FormatKind.Or: {
-        return [...crawl(fmt.left, argIdx), ...crawl(fmt.right, argIdx)];
+        const left = crawl(fmt.left, argIdx);
+        const right = crawl(fmt.right, argIdx);
+        budget.spend(left.length + right.length);
+        return [...left, ...right];
       }
 
       case FormatKind.Repeat: {
@@ -649,6 +673,7 @@ function crawlValidate(
         const pending = [makeSuccess(argIdx, 0)];
         const reached = new Set<number>();
         while (pending.length > 0) {
+          budget.spend();
           const matched = pending.pop()!;
           // Mark on visit, so earlier alternatives and their repetitions
           // keep priority over a later alternative reaching the same end.
@@ -662,6 +687,7 @@ function crawlValidate(
             if (!isFail(item.status) && !reached.has(item.argIndex)) pending.push(append(matched, item));
           }
         }
+        budget.spend(matches.length);
         return matches.sort((left, right) => right.argIndex - left.argIndex);
       }
 
@@ -800,6 +826,7 @@ export class Parameters {
       };
     }
 
+    const budget = new ValidationBudget();
     let bestIndex: number | null = null;
     let bestRank = -Infinity;
     let bestErrors: ArgumentError[] = [];
@@ -832,7 +859,7 @@ export class Parameters {
         continue;
       }
 
-      const result = crawlValidate(variant.format, args, 0, stateInfo);
+      const result = crawlValidate(variant.format, args, 0, stateInfo, budget);
 
       // Check for unconsumed arguments
       let errors = result.errors;

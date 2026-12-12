@@ -1,11 +1,24 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { join } from 'node:path';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { runCheck } from '../../src/cli/check.js';
 import { checkFiles } from '../../src/mcp/server.js';
 
 const fixturesDir = join(import.meta.dirname, '..', 'fixtures');
+
+// These diagnostics belong to an independent story, rather than every fixture in this repository.
+async function withRuntimePitfalls(check: (file: string) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(join(tmpdir(), 'spindle-cli-runtime-pitfalls-'));
+  try {
+    writeFileSync(join(directory, 'package.json'), '{}');
+    const file = join(directory, 'story.tw');
+    copyFileSync(join(fixturesDir, 'runtime-pitfalls.tw'), file);
+    await check(file);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
 
 // Helper: capture stdout during a function call
 async function captureStdout(fn: () => Promise<number>): Promise<{ exitCode: number; output: string }> {
@@ -102,8 +115,7 @@ describe('CLI check command', () => {
     expect(output).toContain('problem');
   });
 
-  it('reports runtime pitfalls (SP205, SP206, SP302, SP303) at their severities', async () => {
-    const file = join(fixturesDir, 'runtime-pitfalls.tw');
+  it('reports runtime pitfalls (SP205, SP206, SP302, SP303) at their severities', async () => withRuntimePitfalls(async file => {
     const { exitCode, output } = await captureStdout(() =>
       runCheck(['--format', 'json', '--severity', 'hint', file]),
     );
@@ -121,7 +133,7 @@ describe('CLI check command', () => {
     expect(byCode('SP303')).toHaveLength(1);
     expect(byCode('SP303')[0]).toMatchObject({ severity: 'hint' });
     expect(byCode('SP303')[0].message).toContain('"ActResist"');
-  });
+  }));
 
   it('CLI and MCP distinguish write-only destructuring from executable loop reads (#107)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'spindle-loop-roles-'));
@@ -221,15 +233,14 @@ describe('CLI check command', () => {
     }
   });
 
-  it('hides the SP303 hint at --severity warning', async () => {
-    const file = join(fixturesDir, 'runtime-pitfalls.tw');
+  it('hides the SP303 hint at --severity warning', async () => withRuntimePitfalls(async file => {
     const { output } = await captureStdout(() =>
       runCheck(['--format', 'json', '--severity', 'warning', file]),
     );
     const codes = JSON.parse(output).files[0].diagnostics.map((d: { code: string }) => d.code);
     expect(codes).not.toContain('SP303');
     expect(codes).toEqual(expect.arrayContaining(['SP205', 'SP206', 'SP302']));
-  });
+  }));
 });
 
 describe('CLI check custom macro sources (#47)', () => {

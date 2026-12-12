@@ -84,7 +84,7 @@ function passageMacroHeads(passage: PassageMarkup): readonly MacroHead[] {
   const found = [...pairedHeads(passage.pairing, passage.tokens)];
   for (const piece of passage.pieces) {
     if (piece.kind !== 'text') continue;
-    for (const head of pairedHeads(pairMarkup(piece.tokens, { isBlock }), piece.tokens)) found.push(head);
+    for (const head of pairedHeads(pairMarkup(piece.tokens, { macros: passage.doc.context.macros, isBlock }), piece.tokens)) found.push(head);
   }
   const invocations = new Set(passage.invocations.map(token => token.start));
   heads = found

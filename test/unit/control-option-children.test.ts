@@ -57,12 +57,14 @@ it.each(['listbox', 'cycle'])('requires direct %s choices even with an option wi
   }
 });
 
-it.each(['stop', 'option'])('excludes a %s widget from ordinary configured child constraints', name => {
+it.each(['stop', 'option'])('counts a %s widget in ordinary configured child constraints (#358)', name => {
   const model = workspace(':: StoryVariables\n:: Widgets [widget]\n'
     + `{widget "${name}"}custom{/widget}\n:: Start\n{nobr}{${name}}{${name}}{/nobr}\n`);
   model.macros.loadConfig({ nobr: { children: [{ name, max: 1 }] } });
-  expect(computeDiagnostics(uri, model).filter(d => d.severity === 'error')).toEqual([]);
+  expect(computeDiagnostics(uri, model).filter(d => d.severity === 'error')).toMatchObject([
+    { code: 'SP114', message: `Too many {${name}} in {nobr} (max 1, found 2)` },
+  ]);
 
   model.macros.loadConfig({ nobr: { children: [{ name, min: 1 }] } });
-  expect(computeDiagnostics(uri, model).filter(d => d.code === 'SP115')).toHaveLength(1);
+  expect(computeDiagnostics(uri, model).filter(d => d.code === 'SP115')).toEqual([]);
 });

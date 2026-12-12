@@ -9,6 +9,7 @@ import {
   splitArgs,
   validateStoryMarkup,
   validateVariableReferences,
+  widgetInvocation,
   type FieldSchema,
   type MacroToken,
   type MarkupDiagnostic,
@@ -658,7 +659,7 @@ function structureDiagnostics(passage: PassageMarkup, story: StoryReport, worksp
     if (piece.kind !== 'text') continue;
     // Each evaluated label/attribute is a separate markup region: its
     // ancestors do not include containers surrounding the source string.
-    visit(pairMarkup(piece.tokens, { isBlock: name => workspace.isContainer(name) }).nodes, []);
+    visit(pairMarkup(piece.tokens, { macros: passage.doc.context.macros, isBlock: name => workspace.isContainer(name) }).nodes, []);
   }
   return diagnostics;
 }
@@ -723,7 +724,8 @@ function childDiagnostics(passage: PassageMarkup, node: PairedNode, token: Macro
     if (child.token.type !== 'macro' || child.token.isClose) continue;
     const key = child.token.name.toLowerCase();
     // Paired branches and control option values belong to the parent, before widget dispatch.
-    if (branchTags.has(child.token) || (consumesOptions && key === 'option') || workspace.getEffectiveMacro(key)) counts[key] = (counts[key] ?? 0) + 1;
+    if (branchTags.has(child.token) || (consumesOptions && key === 'option') || workspace.getEffectiveMacro(key)
+      || workspace.widgets.getEffectiveWidget(key)) counts[key] = (counts[key] ?? 0) + 1;
   }
 
   const diagnostics: SpindleDiagnostic[] = [];
@@ -1037,7 +1039,7 @@ function widgetDiagnostics(passage: PassageMarkup, story: StoryReport, workspace
     if (!widget) continue;
     // The runtime splits the arguments of an invocation with splitArgs
     const got = token.rawArgs ? splitArgs(token.rawArgs).length : 0;
-    const expected = widget.definition.params.length;
+    const expected = widgetInvocation(widget.definition).params.length;
     if (got !== expected) {
       diagnostics.push(makeDiag(
         passage.range(token.start, token.end),
