@@ -92,9 +92,9 @@ describe('gateConnection', () => {
     expect(calls).toEqual([{ method: 'sendDiagnostics', handler: send }]);
   });
 
-  it('gates every request every plugin registers', async () => {
+  it.each(['', ' \t', '\u00a0', '\u0085', '\u000b', '\u2028', '\u3000'])('gates every request every plugin registers with StoryData whitespace %j (#386)', async space => {
     const workspace = new WorkspaceModel();
-    workspace.initialize(new Map([[uri, story]]));
+    workspace.initialize(new Map([[uri, story.replace('{"format": "SugarCube"}', `${space}{"format": "SugarCube"}${space}`)]]));
     expect(workspace.isSpindleProject()).toBe(false);
 
     const { connection, calls } = recordingConnection();
