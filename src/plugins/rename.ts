@@ -184,7 +184,8 @@ export function computeRename(
         if (shorthands.get(passage)?.get(start) === end) {
           // Spindle emits the decoded, unsigilled name as the property key.
           // Keep that key for both object literals and destructuring targets.
-          const spelling = `${symbol.name}: ${symbol.sigil}${bareName}`;
+          const key = /^\d/.test(symbol.name) ? JSON.stringify(symbol.name) : symbol.name;
+          const spelling = `${key}: ${symbol.sigil}${bareName}`;
           addEdit(ref.uri, ref.range, encodeEnclosingMarkup(passage, start, end, spelling));
           continue;
         }

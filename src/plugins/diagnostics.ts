@@ -631,6 +631,11 @@ interface Ancestor {
 /** Prepared once per parent array during a diagnostic pass, across passages. */
 type ParentReports = Map<readonly string[], { allowed: Set<string>; summary: string }>;
 
+/** Keep configured identities intact for matching, but bound repeated messages. */
+function diagnosticName(name: string): string {
+  return name.length > 64 ? name.slice(0, 64) + '…' : name;
+}
+
 function structureDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel, parentReports: ParentReports): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
   if (!passage.isMarkup) return diagnostics;
@@ -684,7 +689,7 @@ function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors:
     // Bound both the count and the length of displayed names: repeating a
     // configured list at every call must not overwhelm diagnostic transports.
     const sample = parents.slice(0, 5);
-    const names = sample.map(parent => parent.length > 64 ? parent.slice(0, 64) + '…' : parent).join(', ');
+    const names = sample.map(diagnosticName).join(', ');
     const omitted = parents.length - sample.length;
     report = {
       allowed: new Set(parents.map(parent => parent.toLowerCase())),
@@ -732,13 +737,14 @@ function childDiagnostics(passage: PassageMarkup, node: PairedNode, token: Macro
   const range = passage.range(token.start, token.end);
   for (const constraint of constraints) {
     const count = counts[constraint.name.toLowerCase()] ?? 0;
+    const name = diagnosticName(constraint.name);
     if (constraint.max !== undefined && count > constraint.max) {
       diagnostics.push(makeDiag(range, DiagnosticCode.ChildMaxExceeded,
-        `Too many {${constraint.name}} in {${token.name}} (max ${constraint.max}, found ${count})`));
+        `Too many {${name}} in {${token.name}} (max ${constraint.max}, found ${count})`));
     }
     if (constraint.min !== undefined && count < constraint.min) {
       diagnostics.push(makeDiag(range, DiagnosticCode.ChildMinNotMet,
-        `Too few {${constraint.name}} in {${token.name}} (min ${constraint.min}, found ${count})`));
+        `Too few {${name}} in {${token.name}} (min ${constraint.min}, found ${count})`));
     }
   }
   return diagnostics;
