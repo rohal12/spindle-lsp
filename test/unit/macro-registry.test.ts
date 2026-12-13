@@ -195,3 +195,48 @@ describe('MacroRegistry', () => {
     expect(forMacro!.skipArgs).toBe(true);
   });
 });
+
+describe('discovered companion aggregation (#393)', () => {
+  it.each([128, 256, 512])('does linear aggregation work for %i repeated memberships', count => {
+    const registry = new MacroRegistry();
+    const macros = discoverMacros('Story.defineMacro({name:"demo",subMacros:['
+      + Array(count).fill('"branch"').join(',') + ']});');
+    // Count array elements actually visited during aggregation, including
+    // prefixes copied by spread, independently of wall-clock performance.
+    const original = Array.prototype[Symbol.iterator];
+    let visits = 0;
+    Array.prototype[Symbol.iterator] = function* () {
+      for (const entry of original.call(this)) {
+        visits++;
+        yield entry;
+      }
+    };
+    try {
+      registry.setDiscoveredMacros(macros);
+    } finally {
+      Array.prototype[Symbol.iterator] = original;
+    }
+    expect(registry.getMacro('BRANCH')?.parents).toEqual(Array(count).fill('demo'));
+    expect(visits).toBeLessThanOrEqual(4 * count);
+  });
+
+  it('preserves shared companions, spelling and implementations and drops superseded parents', () => {
+    const registry = new MacroRegistry();
+    registry.setDiscoveredMacros(discoverMacros(`
+      Story.defineMacro({name:'first',subMacros:['old']});
+      Story.defineMacro({name:'FIRST',subMacros:['branch','BRANCH']});
+      Story.defineMacro({name:'second',subMacros:['Branch']});
+      Story.defineMacro({name:'branch',block:true,description:'independent'});
+    `));
+    expect(registry.getMacro('old')).toBeUndefined();
+    expect(registry.getMacro('branch')).toMatchObject({
+      name: 'branch', block: true, description: 'independent', parents: ['FIRST', 'FIRST', 'second'],
+    });
+    registry.setDiscoveredMacros(discoverMacros(`
+      Story.defineMacro({name:'second',subMacros:['branch','BRANCH']});
+    `));
+    expect(registry.getMacro('branch')).toMatchObject({ name: 'BRANCH', block: false, parents: ['second', 'second'] });
+    registry.setDiscoveredMacros([]);
+    expect(registry.getMacro('branch')).toBeUndefined();
+  });
+});

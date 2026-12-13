@@ -163,7 +163,12 @@ export class MacroRegistry {
       for (const sub of m.subMacros ?? []) {
         const key = sub.toLowerCase();
         const existing = this.discoveredCompanions.get(key);
-        this.discoveredCompanions.set(key, { name: sub, parents: [...(existing?.parents ?? []), m.name] });
+        if (existing) {
+          existing.name = sub;
+          existing.parents.push(m.name);
+        } else {
+          this.discoveredCompanions.set(key, { name: sub, parents: [m.name] });
+        }
       }
     }
     this.onChange?.();
