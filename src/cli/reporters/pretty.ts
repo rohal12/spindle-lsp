@@ -21,6 +21,12 @@ const severityColors: Record<string, string> = {
   hint: colors.cyan,
 };
 
+/** Keep author-controlled text inert while retaining the reporter's own colors. */
+function escapeTerminalText(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f-\x9f]/g,
+    character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
 /**
  * Format diagnostics in a human-readable, colored terminal format.
  *
@@ -50,6 +56,7 @@ export function formatPretty(
     } catch {
       filePath = uri;
     }
+    filePath = escapeTerminalText(filePath);
 
     for (const diag of diagnostics) {
       const line = diag.range.start.line + 1;
@@ -58,9 +65,9 @@ export function formatPretty(
 
       lines.push(
         `${colors.bold}${filePath}:${line}:${col}${colors.reset} ` +
-        `${color}${diag.severity}${colors.reset} ` +
-        `${colors.gray}${diag.code}${colors.reset} ` +
-        `${diag.message}`,
+        `${color}${escapeTerminalText(diag.severity)}${colors.reset} ` +
+        `${colors.gray}${escapeTerminalText(diag.code)}${colors.reset} ` +
+        `${escapeTerminalText(diag.message)}`,
       );
 
       switch (diag.severity) {
