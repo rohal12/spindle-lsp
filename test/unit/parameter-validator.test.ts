@@ -278,6 +278,20 @@ describe('configured schema alternatives (#135)', () => {
 });
 
 describe('configured quoted literals (#137)', () => {
+  it.each([1000, 60000])('bounds diagnostics for a %i-character literal without changing matching (#395)', length => {
+    const literal = 'A'.repeat(length) + 'Z';
+    const params = new Parameters([JSON.stringify(literal)]);
+    expect(params.validate(lexArguments(JSON.stringify(literal))).errors).toEqual([]);
+    for (const source of ['', '"bad"', JSON.stringify('A'.repeat(length) + 'Y')]) {
+      const result = params.validate(lexArguments(source));
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0].message.length).toBeLessThan(300);
+      expect(result.errors[0].message).toContain('Expected literal');
+      expect(result.errors[0].message).toContain('omitted');
+      expect(result.errors[0].argIndex).toBe(0);
+    }
+  });
+
   it.each([
     [String.raw`'a"b'`, String.raw`"a\"b"`],
     [String.raw`"a'b"`, String.raw`'a\'b'`],
