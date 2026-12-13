@@ -6,6 +6,7 @@ import { buildProjectFormatContext, formatDocument } from '../plugins/format.js'
 import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import type { FormatOptions as FormatDocOptions } from '../plugins/format.js';
+import { escapeTerminalText } from './terminal-text.js';
 
 // ---------------------------------------------------------------------------
 // Argument parsing
@@ -61,7 +62,7 @@ export async function runFormat(args: string[]): Promise<number> {
   try {
     return await formatBatch(args);
   } catch (error) {
-    console.error(`spindle-lsp format: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(escapeTerminalText(`spindle-lsp format: ${error instanceof Error ? error.message : String(error)}`));
     return 2;
   }
 }
@@ -82,13 +83,13 @@ async function formatBatch(args: string[]): Promise<number> {
   const { format: storyFormat, target, isBlock } = await buildProjectFormatContext(uniqueFiles, contents);
   // The project's effective StoryData authorizes formatting, even for a subset.
   if (!storyFormat.isSpindle) {
-    console.error(skippedFormatNote(storyFormat));
+    console.error(escapeTerminalText(skippedFormatNote(storyFormat)));
     return 0;
   }
 
   // Spindle reads the markup by the rules of its release: say so when the
   // project's is older than the one this formatter follows
-  if (!target.supported) console.error(`Warning: ${unsupportedVersionMessage(target)}`);
+  if (!target.supported) console.error(escapeTerminalText(`Warning: ${unsupportedVersionMessage(target)}`));
 
   const formatOpts: FormatDocOptions = { isBlock };
   if (options.maxLineLength !== null) {
@@ -111,7 +112,7 @@ async function formatBatch(args: string[]): Promise<number> {
       }
     } catch (error) {
       failed = true;
-      console.error(`spindle-lsp format: ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(escapeTerminalText(`spindle-lsp format: ${filePath}: ${error instanceof Error ? error.message : String(error)}`));
     }
   }
 
@@ -120,7 +121,7 @@ async function formatBatch(args: string[]): Promise<number> {
   if (options.check) {
     if (unformatted.length > 0) {
       for (const file of unformatted) {
-        console.log(file);
+        console.log(escapeTerminalText(file));
       }
       console.log(`\n${unformatted.length} file${unformatted.length !== 1 ? 's' : ''} would be reformatted`);
       return 1;

@@ -13,6 +13,7 @@ import type { Diagnostic } from '../core/types.js';
 import { formatPretty } from './reporters/pretty.js';
 import { formatJson } from './reporters/json.js';
 import { formatSarif } from './reporters/sarif.js';
+import { escapeTerminalText } from './terminal-text.js';
 
 // ---------------------------------------------------------------------------
 // Argument parsing
@@ -127,7 +128,7 @@ export async function runCheck(args: string[]): Promise<number> {
     try {
       explicitConfig = loadConfigFile(resolve(cwd, options.configPath));
     } catch (err: unknown) {
-      console.error(`spindle-lsp check: ${err instanceof Error ? err.message : String(err)}`);
+      console.error(escapeTerminalText(`spindle-lsp check: ${err instanceof Error ? err.message : String(err)}`));
       return 2;
     }
   }
@@ -138,7 +139,7 @@ export async function runCheck(args: string[]): Promise<number> {
     uniqueFiles = await resolveInputs(options.patterns, cwd);
     contents = readFileContents(uniqueFiles);
   } catch (error) {
-    console.error(`spindle-lsp check: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(escapeTerminalText(`spindle-lsp check: ${error instanceof Error ? error.message : String(error)}`));
     return 2;
   }
 
@@ -168,7 +169,7 @@ export async function runCheck(args: string[]): Promise<number> {
     try {
       projectConfig = loadConfigFromDisk(configRoot);
     } catch (error) {
-      console.error(error instanceof Error ? error.message : String(error));
+      console.error(escapeTerminalText(error instanceof Error ? error.message : String(error)));
       return 1;
     }
   }
@@ -183,7 +184,7 @@ export async function runCheck(args: string[]): Promise<number> {
     // Spindle's rules do not apply to a story in another format: report
     // nothing (the reporters still print their empty output) and say why.
     if (!workspace.isSpindleProject()) {
-      console.error(skippedFormatNote({ name: workspace.storyFormat, isSpindle: false }));
+      console.error(escapeTerminalText(skippedFormatNote({ name: workspace.storyFormat, isSpindle: false })));
       report(options.format, []);
       return 0;
     }

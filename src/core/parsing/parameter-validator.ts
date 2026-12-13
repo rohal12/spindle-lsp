@@ -19,6 +19,14 @@
 import { passageTarget, readQuoted, parseBoundVariable } from '@rohal12/spindle/tooling';
 import { ArgType, type Arg } from './argument-lexer.js';
 
+/** Bound repeated diagnostics without shortening the literal used for matching. */
+function literalPreview(value: string): string {
+  const limit = 160;
+  if (value.length <= limit) return value;
+  const end = /[\ud800-\udbff]/.test(value[limit - 1]) ? limit - 1 : limit;
+  return `${value.slice(0, end)}… (${value.length - end} characters omitted)`;
+}
+
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -694,7 +702,7 @@ function crawlValidate(
       case FormatKind.Literal: {
         const arg = args[argIdx];
         if (arg === undefined) {
-          return [makeError(CrawlStatus.NotFound, `Expected literal '${fmt.value}' but no argument found`, argIdx)];
+          return [makeError(CrawlStatus.NotFound, `Expected literal '${literalPreview(fmt.value)}' but no argument found`, argIdx)];
         }
         if (isAlwaysArg(arg)) {
           return [makeSuccess(argIdx + 1, CORRECT_RANK)];
@@ -716,7 +724,7 @@ function crawlValidate(
           return [makeSuccess(argIdx + 1, CORRECT_RANK)];
         }
 
-        return [makeError(CrawlStatus.Failure, `Expected literal '${fmt.value}'`, argIdx, CORRECT_TYPE_RANK)];
+        return [makeError(CrawlStatus.Failure, `Expected literal '${literalPreview(fmt.value)}'`, argIdx, CORRECT_TYPE_RANK)];
       }
 
       case FormatKind.Type: {

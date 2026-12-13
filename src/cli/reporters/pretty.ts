@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { Diagnostic } from '../../core/types.js';
+import { escapeTerminalText } from '../terminal-text.js';
 
 /**
  * ANSI color codes for terminal output.
@@ -20,12 +21,6 @@ const severityColors: Record<string, string> = {
   info: colors.blue,
   hint: colors.cyan,
 };
-
-/** Keep author-controlled text inert while retaining the reporter's own colors. */
-function escapeTerminalText(text: string): string {
-  return text.replace(/[\x00-\x1f\x7f-\x9f]/g,
-    character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`);
-}
 
 /**
  * Format diagnostics in a human-readable, colored terminal format.
