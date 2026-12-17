@@ -160,10 +160,15 @@ export interface PassageRole {
   runtimeOmitted?: boolean;
 }
 
+/** Source emitted as a runtime passage, script or stylesheet rather than metadata or a private draft. */
+export function isRuntimeSource(passage: PassageRole): boolean {
+  return !passage.runtimeOmitted && passage.name !== 'StoryTitle' && passage.name !== 'StoryData'
+    && !passage.tags?.includes('Twine.private');
+}
+
 /** Source passages compiled into attributes, code or private drafts have no runtime destination. */
 export function isRuntimePassage(passage: PassageRole): boolean {
-  return !passage.runtimeOmitted && passage.name !== 'StoryTitle' && passage.name !== 'StoryData'
-    && !isScriptOrStylesheetPassage(passage) && !passage.tags?.includes('Twine.private');
+  return isRuntimeSource(passage) && !isScriptOrStylesheetPassage(passage);
 }
 
 /** Whether Spindle tokenizes the passage's body as story markup. */
