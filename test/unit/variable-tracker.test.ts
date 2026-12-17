@@ -295,7 +295,7 @@ describe('VariableTracker references in StoryInit and strings (#44, #62)', () =>
     );
     expect(tracker.getUsages('list')).toHaveLength(2);
     expect(tracker.getArrayMemberAccesses('file:///story.tw').map(a => a.member)).toEqual([
-      'bogus', 'nope',
+      'nope',
     ]);
   });
 });

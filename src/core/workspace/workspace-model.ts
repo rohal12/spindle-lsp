@@ -411,12 +411,18 @@ export class WorkspaceModel extends EventEmitter {
     // Rescan variable usages and widget invocations across all story documents
     // (empty documents are scanned too, dropping their previous usages)
     const effective = new Set(this.passages.getEffectivePassages());
+    const effectPassages = new Map<Passage, PassageMarkup>();
     this.widgets.clearInvocations();
     for (const doc of this.readDocuments()) {
       const passages = doc.passages.filter(p => effective.has(p.passage));
+      for (const passage of passages) effectPassages.set(passage.passage, passage);
       this.variables.scanDocument(doc.uri, doc.text, { passages });
       this.widgets.recordInvocations(doc.uri, passages);
     }
+    for (const uri of this.documents.getUris()) {
+      if (isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] });
+    }
+    this.variables.setStoryPassages([...effective].flatMap(passage => effectPassages.get(passage) ?? []));
   }
 
   /** The story documents' markup; JavaScript/TypeScript sources hold no passages. */

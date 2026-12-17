@@ -640,7 +640,7 @@ describe('SP206: member access on an array variable', () => {
     });
   });
 
-  it('flags assignments to a named property of an array', () => {
+  it('allows assignments to a named property of an array (#334)', () => {
     const diags = sp206([
       ':: StoryVariables',
       '$seen = ["intro"]',
@@ -648,7 +648,7 @@ describe('SP206: member access on an array variable', () => {
       ':: Start',
       '{set $seen.cave = true}',
     ].join('\n'));
-    expect(diags).toHaveLength(1);
+    expect(diags).toEqual([]);
   });
 
   it('flags transient arrays declared in StoryTransients', () => {
