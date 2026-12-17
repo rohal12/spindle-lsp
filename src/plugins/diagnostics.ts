@@ -32,7 +32,6 @@ import { macroTokens, markupTokens } from '../core/markup/tokens.js';
 import { sourceView, viewIndex } from '../core/markup/source-view.js';
 import { widgetSources } from '../core/markup/widgets.js';
 import { lexArguments } from '../core/parsing/argument-lexer.js';
-import { Parameters } from '../core/parsing/parameter-validator.js';
 import { findLinkRuntimeMismatches, findLiteralLinkInterpolations } from '../core/parsing/link-parser.js';
 import { isRuntimePassage, isScriptOrStylesheetPassage } from '../core/parsing/passage-parser.js';
 import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
@@ -989,13 +988,8 @@ function argumentDiagnostics(passage: PassageMarkup, workspace: WorkspaceModel, 
     if (!info?.parameters || info.skipArgs || info.parameterDefs?.length) continue;
     if (SPINDLE_MACROS.has(token.name.toLowerCase()) && !workspace.macros.hasDiscoveredMacro(token.name)) continue;
 
-    // A malformed parameter schema only disables the checks of its own macro.
-    let params: Parameters;
-    try {
-      params = new Parameters(info.parameters);
-    } catch {
-      continue;
-    }
+    const params = workspace.macros.getParameters(token.name);
+    if (!params) continue;
     const range = passage.range(token.start, token.end);
     try {
       const args = lexArguments(token.rawArgs);

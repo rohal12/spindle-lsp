@@ -18,6 +18,11 @@ interface SupplementEntry {
   skipArgs?: boolean;
 }
 
+interface CompiledSchema {
+  parameters: Parameters | null;
+  passages?: number[] | null;
+}
+
 /** Apply only the explicitly supplied presentation/schema overrides. */
 function applySupplement(info: MacroInfo, entry: SupplementEntry): void {
   for (const field of ['description', 'parameters', 'parameterDocs', 'children', 'parents', 'skipArgs'] as const) {
@@ -49,6 +54,9 @@ export type DiscoveredMacroEntry = Omit<DiscoveredMacro, 'nameStart' | 'nameEnd'
 export class MacroRegistry {
   private macros = new Map<string, MacroInfo>();
 
+  /** Schema arrays stay stable across lookups and discovery refreshes. Removed arrays can be collected. */
+  private schemas = new WeakMap<string[], CompiledSchema>();
+
   /** Companion descriptions do not define runtime implementations. */
   private metadataCompanions = new Set<string>();
 
@@ -73,6 +81,7 @@ export class MacroRegistry {
    * This is the base layer the other tiers overlay.
    */
   loadBuiltins(): void {
+    this.schemas = new WeakMap();
     for (const m of builtinMacros) {
       this.metadataCompanions.delete(m.name.toLowerCase());
       this.macros.set(m.name.toLowerCase(), {
@@ -94,6 +103,7 @@ export class MacroRegistry {
    * The `container` field maps to `block` on MacroInfo.
    */
   loadSupplements(supplements: Record<string, SupplementEntry>): void {
+    this.schemas = new WeakMap();
     this.mergeEntries(supplements, true);
     this.onChange?.();
   }
@@ -107,6 +117,7 @@ export class MacroRegistry {
    * back to their builtin/supplement definition).
    */
   loadConfig(config: Record<string, SupplementEntry>): void {
+    this.schemas = new WeakMap();
     config = normalizeMacroEntries(config);
     for (const [key, previous] of this.configSnapshot) {
       if (previous) {
@@ -176,6 +187,7 @@ export class MacroRegistry {
 
   /** Add or replace a single macro entry. */
   addMacro(info: Partial<MacroInfo> & { name: string }): void {
+    this.schemas = new WeakMap();
     const key = info.name.toLowerCase();
     this.metadataCompanions.delete(key);
     const existing = this.macros.get(key);
@@ -201,6 +213,26 @@ export class MacroRegistry {
   /** Get a macro by name (case-insensitive). */
   getMacro(name: string): MacroInfo | undefined {
     return this.resolve(name.toLowerCase());
+  }
+
+  /** Reuse effective schema compilation, including failures, across consumers and invocations. */
+  getParameters(name: string): Parameters | null | undefined {
+    const parameters = this.getMacro(name)?.parameters;
+    return parameters === undefined ? undefined : this.compileSchema(parameters).parameters;
+  }
+
+  private compileSchema(variants: string[]): CompiledSchema {
+    let schema = this.schemas.get(variants);
+    if (!schema) {
+      try {
+        schema = { parameters: new Parameters(variants) };
+      } catch {
+        // A malformed schema only disables this macro's checks.
+        schema = { parameters: null };
+      }
+      this.schemas.set(variants, schema);
+    }
+    return schema;
   }
 
   /** A project's explicit schema takes precedence over runtime signature metadata. */
@@ -267,12 +299,16 @@ export class MacroRegistry {
   private configuredPassagePositions(name: string): number[] | null | undefined {
     const parameters = this.configEntries.get(name.toLowerCase())?.parameters;
     if (parameters === undefined) return undefined;
-    try {
-      return new Parameters(parameters).passagePositions();
-    } catch {
-      // An invalid schema cannot supply trustworthy passage roles either.
-      return null;
+    const schema = this.compileSchema(parameters);
+    // Null remembers invalid or ambiguous roles; neither can justify a rename.
+    if (schema.passages === undefined) {
+      try {
+        schema.passages = schema.parameters?.passagePositions() ?? null;
+      } catch {
+        schema.passages = null;
+      }
     }
+    return schema.passages;
   }
 
   private configuredToolingParameters(name: string): ToolingMacro['widget'] {
