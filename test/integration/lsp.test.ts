@@ -1332,6 +1332,33 @@ describe('Integration: LSP server over stdio', () => {
     expect(parseYaml(readFileSync(path, 'utf8'))).toEqual({ macros: { unknownOne: { description: '' } } });
   });
 
+  it.each([true, false])('uses the open config for a macro quick fix, on disk=%s (#414)', async onDisk => {
+    const configName = 'spindle.config.yaml';
+    const text = ':: Start\n{unknownMacro}\n';
+    const dir = makeTempWorkspace({
+      'story.tw': text,
+      ...(onDisk ? { [configName]: 'macros: {}\n' } : {}),
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const editorUri = uriFor(dir, configName).replace(/^file:\/\//, 'file://localhost');
+    const config = '# Unsaved comment\nmacros:\n  existing:\n    description: Unsaved macro\n';
+    await didOpen(session, editorUri, config);
+    await didOpen(session, uri, text);
+    const diagnostics = await session.waitForDiagnostics(uri, ds => ds.some(d => d.code === 'SP100'));
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri },
+      range: { start: { line: 1, character: 0 }, end: { line: 2, character: 0 } },
+      context: { diagnostics: diagnostics.filter(d => d.code === 'SP100') },
+    });
+    const changes = actions.find(action => action.title === `Add 'unknownMacro' to ${configName}`)?.edit?.changes;
+    expect(Object.keys(changes ?? {})).toEqual([editorUri]);
+    const document = TextDocument.create(editorUri, 'yaml', 1, config);
+    expect(parseYaml(TextDocument.applyEdits(document, changes![editorUri]))).toEqual({
+      macros: { existing: { description: 'Unsaved macro' }, unknownMacro: { description: '' } },
+    });
+  });
+
   it.each([undefined, false, true])('negotiates duplicate signature labels, labelOffsetSupport=%s (#417)', async labelOffsetSupport => {
     const dir = makeTempWorkspace({
       'story.tw': ':: Start\n{sample 1 2}\n',

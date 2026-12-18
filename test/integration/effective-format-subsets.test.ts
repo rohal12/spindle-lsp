@@ -107,18 +107,23 @@ it('keeps non-Twee files out of CLI and MCP formatting (#421)', async () => {
   const story = '::  Start\nStory  \n';
   const file = join(directory, 'story.tw');
   writeFileSync(file, story);
+  symlinkSync('macros.js', join(directory, 'alias.tw'));
   const check = cli('format', '--check', '*');
   expect(check.status, check.stderr).toBe(1);
   expect(check.stdout).toContain('1 file would be reformatted');
-  expect(cli('format', 'story.tw', 'macros.js').stderr).toContain('Expected a .tw or .twee file');
+  for (const path of ['macros.js', 'alias.tw']) {
+    expect(cli('format', 'story.tw', path).stderr).toContain('Expected a .tw or .twee file');
+  }
   expect(readFileSync(file, 'utf8')).toBe(story);
   expect(cli('format', '*').status).toBe(0);
   writeFileSync(file, story);
   await withMcp(async client => {
     for (const name of ['spindle_format_check', 'spindle_format']) {
-      const rejected = await client.callTool({ name, arguments: { path: 'macros.js' } });
-      expect(rejected.isError).toBe(true);
-      expect(JSON.stringify(rejected.content)).toContain('Expected a .tw or .twee file');
+      for (const path of ['macros.js', 'alias.tw']) {
+        const rejected = await client.callTool({ name, arguments: { path } });
+        expect(rejected.isError).toBe(true);
+        expect(JSON.stringify(rejected.content)).toContain('Expected a .tw or .twee file');
+      }
       const result = await client.callTool({ name, arguments: { path: '*' } });
       expect(result.isError).not.toBe(true);
       const data = JSON.parse((result.content as { text: string }[])[0].text);

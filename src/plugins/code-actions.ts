@@ -36,6 +36,8 @@ export interface CodeAction {
 export interface CodeActionOptions {
   /** Workspace root (filesystem path or file:// URI) used to locate the project config. */
   workspaceRoot?: string;
+  /** Resolve a disk URI to the URI used by its editor buffer, if open. */
+  openDocumentUri?: PluginContext['openDocumentUri'];
   /** Aggregate rewritten passage characters to validate eagerly; selection uses Infinity. */
   passageEditBudget?: number;
 }
@@ -192,14 +194,17 @@ function prepareMacroConfig(
 
   const existingPath = findConfigFile(root);
   const configPath = existingPath ?? join(root, DEFAULT_CONFIG_FILENAME);
-  const configUri = pathToFileURL(configPath).toString();
+  const diskUri = pathToFileURL(configPath).href;
+  const configUri = options.openDocumentUri?.(diskUri) ?? diskUri;
   const action = (macroName: string) => ({
     title: `Add '${macroName}' to ${basename(configPath)}`,
     kind: 'quickfix',
     diagnosticCodes: [DiagnosticCode.UndefinedMacro],
   });
 
-  if (!existingPath) {
+  // Prefer the live editor contents when the config is open.
+  let text = workspace.documents.getText(configUri);
+  if (!existingPath && text === undefined) {
     const start: Position = { line: 0, character: 0 };
     return macroName => ({
       ...action(macroName),
@@ -212,15 +217,14 @@ function prepareMacroConfig(
     });
   }
 
-  // Prefer the live editor contents when the config is open
-  let text = workspace.documents.getText(configUri);
-  if (text === undefined) {
+  if (text === undefined && existingPath) {
     try {
       text = readRegularFile(existingPath);
     } catch {
       return null;
     }
   }
+  if (text === undefined) return null;
 
   try {
     const editFor = configPath.toLowerCase().endsWith('.json')
@@ -648,6 +652,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         ctx.workspace,
         {
           workspaceRoot: ctx.config.workspaceRoot,
+          openDocumentUri: ctx.openDocumentUri,
           // Clients without server-applied edits need complete direct edits.
           passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
         },

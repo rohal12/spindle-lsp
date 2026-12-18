@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { canDiscoverProjectPath, findProjectFiles, isExcludedProjectFile } from './macro-sources.js';
 import { compareSourcePaths } from './source-order.js';
@@ -16,7 +16,9 @@ export async function resolveFiles(pattern: string, cwd: string, tweeOnly = fals
   try {
     const stat = statSync(literal);
     if (stat.isFile()) {
-      if (tweeOnly && !isTweeFile(literal)) throw new Error(`Expected a .tw or .twee file: ${literal}`);
+      if (tweeOnly && (!isTweeFile(literal) || !isTweeFile(realpathSync(literal)))) {
+        throw new Error(`Expected a .tw or .twee file: ${literal}`);
+      }
       return [literal];
     }
     if (stat.isDirectory()) {

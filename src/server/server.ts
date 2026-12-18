@@ -140,6 +140,7 @@ export function startServer(args: string[]): void {
         canApplyEdit: params.capabilities.workspace?.applyEdit === true,
         signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
           ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
+        openDocumentUri: uri => editorUris.get(canonicalSourceUri(uri)),
         ...(params.capabilities.workspace?.workspaceEdit?.documentChanges
           ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
       });
