@@ -16,7 +16,7 @@ import {
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CodeAction, CompletionItem, Hover, InlayHint, Location, SignatureHelp, SymbolInformation, WorkspaceEdit } from 'vscode-languageserver';
+import type { CodeAction, CompletionItem, Hover, InlayHint, Location, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
 import { getCompletions } from '../../src/plugins/completions.js';
@@ -1233,30 +1233,87 @@ describe('Integration: LSP server over stdio', () => {
     }
   });
 
-  it.each([false, true])('keeps navigation and rename in the selected root, nested=%s (#423)', async nested => {
-    const dir = makeTempWorkspace({ 'story.tw': ':: Start\n[[Lobby]]\n:: Lobby\nLocal\n' });
-    const other = nested ? join(dir, 'nested') : makeTempWorkspace();
-    if (nested) mkdirSync(other);
-    const foreign = ':: Start\n[[Lobby]]\n:: Lobby\nOther\n';
-    writeFileSync(join(other, 'story.tw'), foreign);
-    const localUri = uriFor(dir, 'story.tw');
-    const foreignUri = uriFor(other, 'story.tw');
-    const session = await startLsp(dir, {}, {}, [dir, other]);
-    const at = { textDocument: { uri: localUri }, position: { line: 1, character: 4 } };
-    const verify = async () => {
-      const definition = await session.conn.sendRequest<Location>('textDocument/definition', at);
-      expect(definition).toMatchObject({ uri: localUri, range: { start: { line: 2, character: 0 } } });
-      const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', { ...at, newName: 'Room' });
-      expect(Object.keys(rename.changes!)).toEqual([localUri]);
-      expect(rename.changes![localUri]).toHaveLength(2);
-    };
-    await verify();
-    await didOpen(session, foreignUri, foreign);
-    await verify();
-    expect(await documentSymbolNames(session, foreignUri)).toEqual([]);
-    await didClose(session, foreignUri);
-    await watchedFileChanged(session, foreignUri, 2);
-    await verify();
+  it.each(['declared sibling', 'declared nested folder', 'independent nested project'])(
+    'keeps navigation and rename in the selected root with a %s (#423, #425)', async kind => {
+      const dir = makeTempWorkspace({ 'story.tw': ':: Start\n[[Lobby]]\n:: Lobby\nLocal\n', 'package.json': '{}' });
+      const nested = kind !== 'declared sibling';
+      const independent = kind === 'independent nested project';
+      const other = nested ? join(dir, 'nested') : makeTempWorkspace();
+      if (nested) mkdirSync(other);
+      const foreign = ':: Start\n[[Lobby]]\n:: Lobby\nOther\n';
+      writeFileSync(join(other, 'story.tw'), foreign);
+      if (independent) writeFileSync(join(other, 'package.json'), '{}');
+      const localUri = uriFor(dir, 'story.tw');
+      const foreignUri = uriFor(other, 'story.tw');
+      const session = await startLsp(dir, {}, {}, independent ? undefined : [dir, other]);
+      const at = { textDocument: { uri: localUri }, position: { line: 1, character: 4 } };
+      const verify = async () => {
+        const definition = await session.conn.sendRequest<Location>('textDocument/definition', at);
+        expect(definition).toMatchObject({ uri: localUri, range: { start: { line: 2, character: 0 } } });
+        const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', { ...at, newName: 'Room' });
+        expect(Object.keys(rename.changes!)).toEqual([localUri]);
+        expect(rename.changes![localUri]).toHaveLength(2);
+      };
+      await verify();
+      await didOpen(session, foreignUri, foreign);
+      await verify();
+      expect(await documentSymbolNames(session, foreignUri)).toEqual([]);
+      await didClose(session, foreignUri);
+      await watchedFileChanged(session, foreignUri, 2);
+      await verify();
+    },
+  );
+
+  it('loads and reloads an inherited macro config and edits that same file (#429)', async () => {
+    const configFile = 'spindle.config.yaml';
+    const dir = makeTempWorkspace({ [configFile]: 'macros:\n  acme: {}\n' });
+    const chapters = join(dir, 'chapters');
+    mkdirSync(chapters);
+    const story = ':: StoryVariables\n:: Start\n{acme}\n{newMacro}\n';
+    writeFileSync(join(chapters, 'story.tw'), story);
+    const session = await startLsp(chapters);
+    const uri = uriFor(chapters, 'story.tw');
+    const configUri = uriFor(dir, configFile);
+    const diagnostics = (await session.waitForDiagnostics(uri, hasCode('SP100'))).filter(d => d.code === 'SP100');
+    expect(diagnostics.map(d => d.message)).toEqual(['Unknown macro {newMacro}.']);
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+    });
+    const fix = actions.find(action => action.title === `Add 'newMacro' to ${configFile}`);
+    expect(Object.keys(fix?.edit?.changes ?? {})).toEqual([configUri]);
+
+    const mark = session.publishes.length;
+    writeFileSync(join(dir, configFile), 'macros:\n  acme: {}\n  newMacro: {}\n');
+    await watchedFileChanged(session, configUri, 2);
+    await session.waitForDiagnostics(uri, lacksCode('SP100'), mark);
+  });
+
+  it('scopes range edits and formats only story documents (#427, #428)', async () => {
+    const story = '::  Start\nHello  \n::  Next\nLeave this  \n';
+    const js = 'export const text = `a\n    b`;\n';
+    const dir = makeTempWorkspace({ 'story.tw': story, 'macros.js': js });
+    const session = await startLsp(dir);
+    const formatting = (uri: string, range?: LspDiagnostic['range']) =>
+      session.conn.sendRequest<TextEdit[]>(range ? 'textDocument/rangeFormatting' : 'textDocument/formatting', {
+        textDocument: { uri }, options: { tabSize: 2, insertSpaces: true }, ...(range ? { range } : {}),
+      });
+    const selection = { start: { line: 1, character: 0 }, end: { line: 1, character: 7 } };
+    const storyUri = uriFor(dir, 'story.tw');
+    const edits = await formatting(storyUri, selection);
+    expect(edits).toEqual([{
+      range: { start: { line: 1, character: 5 }, end: selection.end },
+      newText: '',
+    }]);
+    expect(TextDocument.applyEdits(TextDocument.create(storyUri, 'twee', 1, story), edits))
+      .toBe('::  Start\nHello\n::  Next\nLeave this  \n');
+
+    const jsUri = uriFor(dir, 'macros.js');
+    expect(await formatting(jsUri)).toEqual([]);
+    expect(await formatting(jsUri, selection)).toEqual([]);
+    for (const uri of ['untitled:Untitled-1', uriFor(dir, 'associated.story')]) {
+      await didOpen(session, uri, story);
+      expect(await formatting(uri)).toEqual([expect.objectContaining({ newText: ':: Start\nHello\n:: Next\nLeave this\n' })]);
+    }
   });
 
   it('uses one file identity from the initial scan through close and watch events (#414)', async () => {
@@ -1716,9 +1773,10 @@ describe('Integration: LSP server over stdio', () => {
       textDocument: { uri },
       range: { start: { line: 8, character: 0 }, end: { line: 11, character: 0 } },
       options,
-    }) as Array<{ newText: string }>;
+    }) as TextEdit[];
     expect(rangeEdits).toHaveLength(1);
-    expect(rangeEdits[0].newText).toBe(expected);
+    expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), rangeEdits))
+      .toBe(story.replace('\nHello\n', '\n  Hello\n'));
   });
 
   it('reloads macros from a legacy t3lt.twee-config.yaml change (#29)', async () => {

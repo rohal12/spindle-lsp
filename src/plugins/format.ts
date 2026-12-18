@@ -1,10 +1,14 @@
 import { splitLines } from '../core/text.js';
 import { createRequire as createFormatRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import type { TextEdit } from 'vscode-languageserver';
 import type { Range } from '../core/types.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
+import { isMacroSource, isTweeFile } from '../core/workspace/macro-sources.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
 import { macroTokens } from '../core/markup/tokens.js';
@@ -181,14 +185,90 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
   return resultLines.join('\n').replace(/\n*$/, '\n');
 }
 
-/**
- * Format a specific range within a document.
- * Formats the full document — Prettier can change line counts, making
- * line-index slicing unreliable. The LSP plugin already replaces the
- * entire document content, so this is safe and correct.
- */
-export async function formatRange(text: string, _range: Range, options?: FormatOptions): Promise<string> {
-  return formatDocument(text, options);
+/** Format with complete passage context and apply only edits inside the selection. */
+export async function formatRange(text: string, range: Range, options?: FormatOptions): Promise<string> {
+  const doc = TextDocument.create('', 'twee', 0, text);
+  return TextDocument.applyEdits(doc, await rangeEdits(doc, range, options));
+}
+
+async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptions): Promise<TextEdit[]> {
+  const start = doc.offsetAt(range.start);
+  const end = doc.offsetAt(range.end);
+  if (start >= end) return [];
+
+  const text = doc.getText();
+  if (start === 0 && end === text.length) return documentEdits(doc, options);
+
+  const opts = { ...options, isBlock: options?.isBlock ?? buildDefaultIsBlock(text) };
+  const edits: TextEdit[] = [];
+  function addEdit(from: number, original: string, result: string): void {
+    if (result === original) return;
+    let left = 0;
+    while (left < original.length && original[left] === result[left]) left++;
+    let right = 0;
+    while (right < Math.min(original.length, result.length) - left
+      && original.at(-1 - right) === result.at(-1 - right)) right++;
+    const editStart = from + left;
+    const editEnd = from + original.length - right;
+    const editRange = { start: doc.positionAt(editStart), end: doc.positionAt(editEnd) };
+    if (editStart < start || editStart >= end || editEnd > end || doc.offsetAt(editRange.start) !== editStart
+      || doc.offsetAt(editRange.end) !== editEnd) return;
+    edits.push({ range: editRange, newText: result.slice(left, result.length - right) });
+  }
+
+  function addBodyEdits(line: number, from: number, original: string, result: string): void {
+    const before = splitLines(original);
+    const after = splitLines(result);
+    if (before.length !== after.length || before.some((text, i) => text.trim() !== after[i].trim())) {
+      // Reflow and code changes can span lines and must stay together.
+      addEdit(from, original, result);
+      return;
+    }
+    // Line-local whitespace edits can use the full passage's indentation
+    // while leaving other lines and their original terminators untouched.
+    for (let i = 0; i < before.length; i++) {
+      addEdit(doc.offsetAt({ line: line + i, character: 0 }), before[i], after[i]);
+    }
+  }
+
+  for (const passage of splitPassages(text)) {
+    const from = doc.offsetAt({ line: passage.startLine, character: 0 });
+    const lineCount = (passage.header ? 1 : 0) + (passage.body ? splitLines(passage.body).length - 1 : 0);
+    const to = doc.offsetAt({ line: passage.startLine + lineCount, character: 0 });
+    if (from >= end || to <= start) continue;
+
+    const original = text.slice(from, to);
+    const result = await formatDocument(original, opts);
+    if (passage.header && passage.body) {
+      const bodyStart = doc.offsetAt({ line: passage.startLine + 1, character: 0 });
+      const formattedHeader = /^[^\r\n]*(?:\r\n|[\r\n])/.exec(result)?.[0] ?? '';
+      addEdit(from, text.slice(from, bodyStart), formattedHeader);
+      addBodyEdits(passage.startLine + 1, bodyStart, text.slice(bodyStart, to), result.slice(formattedHeader.length));
+    } else if (passage.header) {
+      addEdit(from, original, result);
+    } else {
+      addBodyEdits(passage.startLine, from, original, result);
+    }
+  }
+  return edits;
+}
+
+async function documentEdits(doc: TextDocument, options?: FormatOptions): Promise<TextEdit[]> {
+  const text = doc.getText();
+  const formatted = await formatDocument(text, options);
+  if (formatted === text) return [];
+  return [{
+    range: { start: { line: 0, character: 0 }, end: doc.positionAt(text.length) },
+    newText: formatted,
+  }];
+}
+
+function isStoryDocument(uri: string, languageId: string | undefined): boolean {
+  let source = uri;
+  if (uri.startsWith('file:')) {
+    try { source = fileURLToPath(uri); } catch { return false; }
+  }
+  return !isMacroSource(source) && (isTweeFile(source) || languageId === 'twee' || languageId === 'twee3');
 }
 
 // ---------------------------------------------------------------------------
@@ -221,43 +301,17 @@ export const formatPlugin: SpindlePlugin = {
       isDedentingSubMacro: (name) => DEFAULT_DEDENTING.has(name.toLowerCase()),
     };
 
-    ctx.connection.onDocumentFormatting(async (params) => {
-      const text = ctx.workspace.documents.getText(params.textDocument.uri);
+    function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] {
+      const languageId = ctx.documentLanguageId?.(uri);
+      if (!isStoryDocument(uri, languageId)) return [];
+      const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
+      const doc = TextDocument.create(uri, 'twee', 0, text);
+      const options = { ...formatOpts, filePath: uri };
+      return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
+    }
 
-      const formatted = await formatDocument(text, { ...formatOpts, filePath: params.textDocument.uri });
-      if (formatted === text) return [];
-
-      const lines = splitLines(text);
-      return [{
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: lines.length - 1, character: lines[lines.length - 1].length },
-        },
-        newText: formatted,
-      }];
-    });
-
-    ctx.connection.onDocumentRangeFormatting(async (params) => {
-      const text = ctx.workspace.documents.getText(params.textDocument.uri);
-      if (text === undefined) return [];
-
-      const range: Range = {
-        start: { line: params.range.start.line, character: params.range.start.character },
-        end: { line: params.range.end.line, character: params.range.end.character },
-      };
-
-      const formatted = await formatRange(text, range, { ...formatOpts, filePath: params.textDocument.uri });
-      if (formatted === text) return [];
-
-      const lines = splitLines(text);
-      return [{
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: lines.length - 1, character: lines[lines.length - 1].length },
-        },
-        newText: formatted,
-      }];
-    });
+    ctx.connection.onDocumentFormatting(params => formatEdits(params.textDocument.uri));
+    ctx.connection.onDocumentRangeFormatting(params => formatEdits(params.textDocument.uri, params.range));
   },
 };

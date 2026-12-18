@@ -30,14 +30,163 @@ function cli(...args: string[]) {
   return spawnSync(process.execPath, [dist.executable, ...args], { cwd: directory, encoding: 'utf8' });
 }
 
-async function withMcp(run: (client: Client) => Promise<void>): Promise<void> {
+async function withMcp(run: (client: Client) => Promise<void>, nodeArgs: string[] = []): Promise<void> {
   const client = new Client({ name: 'batch-workspace-regression', version: '0' });
   await client.connect(new StdioClientTransport({
-    command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory,
+    command: process.execPath, args: [...nodeArgs, dist.executable, 'mcp'], cwd: directory,
     env: { ...process.env } as Record<string, string>, stderr: 'ignore',
   }));
   try { await run(client); } finally { await client.close(); }
 }
+
+it('checks the target project for an explicit Twee alias (#426)', async () => {
+  mkdirSync(join(directory, 'target'));
+  writeFileSync(join(directory, 'target', 'package.json'), '{}');
+  writeFileSync(join(directory, 'target', 'meta.tw'), metadata('SugarCube'));
+  const source = '::  Start\nUnformatted  \n';
+  const target = join(directory, 'target', 'start.tw');
+  writeFileSync(target, source);
+  symlinkSync(target, join(directory, 'alias.tw'));
+
+  for (const args of [['check'], ['format', '--check'], ['format']]) {
+    const result = cli(...args, 'alias.tw');
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(skipped);
+    expect(readFileSync(target, 'utf8')).toBe(source);
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_check', 'spindle_format_check', 'spindle_format']) {
+      const result = await client.callTool({ name, arguments: { path: 'alias.tw' } });
+      expect(result.isError).toBeFalsy();
+      expect(JSON.stringify(result.content)).toContain(skipped);
+      expect(readFileSync(target, 'utf8')).toBe(source);
+    }
+  });
+});
+
+it.each([
+  ['--format', '--severity', 'error'], ['--format=jsno'], ['--severity=errors'], ['--config='],
+  ['--other'], ['--max-line-length=1.2'], ['--max-line-length=0'], ['--max-line-length=9007199254740992'],
+])('rejects malformed check options %j before resolving inputs (#431)', (...args) => {
+  const result = cli('check', ...args, 'missing.tw');
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain(args[0].split('=')[0]);
+  expect(result.stderr).not.toContain('missing.tw');
+  expect(result.stdout).toBe('');
+});
+
+it('uses story and macro sources from broad check globs and still accepts explicit alternate extensions (#432)', async () => {
+  writeFileSync(join(directory, 'story.tw'), metadata('Spindle') + ':: Start\n{unknownMacro}\n{acme}\n');
+  writeFileSync(join(directory, 'macros.js'), 'Story.defineMacro({name:"acme"});');
+  writeFileSync(join(directory, 'z-notes.md'), 'Example:\n```twee\n' + metadata('SugarCube') + ':: Start\nExample\n```\n');
+
+  const result = cli('check', '*', '--format=json');
+  expect(result.stdout).toContain('Unknown macro {unknownMacro}.');
+  expect(result.stdout).not.toContain('Unknown macro {acme}.');
+  expect(cli('check', 'z-notes.md').stderr).toContain(skipped);
+  await withMcp(async client => {
+    const checked = await client.callTool({ name: 'spindle_check', arguments: { path: '*' } });
+    expect(checked.isError).toBeFalsy();
+    const body = JSON.stringify(checked.content);
+    expect(body).toContain('Unknown macro {unknownMacro}.');
+    expect(body).not.toContain('Unknown macro {acme}.');
+  });
+});
+
+it('reports missing literals while accepting empty globs and existing metacharacter filenames (#434)', async () => {
+  const filename = 'story[1].tw';
+  const story = ':: StoryVariables\n:: Start\nHello\n';
+  writeFileSync(join(directory, filename), story);
+  for (const args of [['check', '--format=json'], ['format', '--check']]) {
+    const missing = cli(...args, filename, 'no-such-file.tw');
+    expect(missing.status).toBe(2);
+    expect(missing.stderr).toContain('no-such-file.tw');
+    expect(cli(...args, 'missing-*.tw').status).toBe(0);
+    expect(cli(...args, filename).status).toBe(0);
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_check', 'spindle_format_check', 'spindle_format']) {
+      const missing = await client.callTool({ name, arguments: { path: 'no-such-file.tw' } });
+      expect(missing.isError).toBe(true);
+      expect(JSON.stringify(missing.content)).toContain('no-such-file.tw');
+      for (const path of [filename, 'missing-*.tw']) {
+        expect((await client.callTool({ name, arguments: { path } })).isError).toBeFalsy();
+      }
+    }
+  });
+});
+
+it('rejects malformed UTF-8 without modifying any selected files (#430)', async () => {
+  const valid = join(directory, 'a.tw');
+  const invalid = join(directory, 'b.tw');
+  const literal = '::  Start\nCaf�\n';
+  const bytes = Buffer.concat([Buffer.from('::  Other\nCaf'), Buffer.from([0xe9, 0x0a])]);
+  writeFileSync(valid, literal);
+  writeFileSync(invalid, bytes);
+  for (const args of [['check'], ['format', '--check'], ['format']]) {
+    const result = cli(...args, '*.tw');
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(`Invalid UTF-8 in ${invalid}`);
+    expect(readFileSync(valid, 'utf8')).toBe(literal);
+    expect(readFileSync(invalid)).toEqual(bytes);
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_check', 'spindle_format_check', 'spindle_format']) {
+      const result = await client.callTool({ name, arguments: { path: '*.tw' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('Invalid UTF-8');
+      expect(readFileSync(valid, 'utf8')).toBe(literal);
+      expect(readFileSync(invalid)).toEqual(bytes);
+    }
+  });
+  expect(cli('format', 'a.tw').status).toBe(0);
+  expect(readFileSync(valid, 'utf8')).toBe(':: Start\nCaf�\n');
+});
+
+it.each(['cli', 'mcp'])('preserves a save after reading a later batch input through %s (#433)', async entrypoint => {
+  const first = join(directory, 'a.tw');
+  const later = join(directory, 'b.tw');
+  const edited = ':: Other\nNew draft\n';
+  writeFileSync(first, '::  Start\nOriginal\n');
+  writeFileSync(later, '::  Other\nOld draft\n');
+  const preload = join(directory, 'save-after-read.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const open = fs.openSync;
+    const read = fs.readFileSync;
+    let laterFd;
+    let saved = false;
+    fs.openSync = (path, ...args) => {
+      const fd = open(path, ...args);
+      if (!saved && path === ${JSON.stringify(later)}) laterFd = fd;
+      return fd;
+    };
+    fs.readFileSync = (path, ...args) => {
+      const content = read(path, ...args);
+      if (!saved && laterFd !== undefined && path === laterFd) {
+        saved = true;
+        queueMicrotask(() => fs.writeFileSync(${JSON.stringify(later)}, ${JSON.stringify(edited)}));
+      }
+      return content;
+    };
+    syncBuiltinESMExports();
+  `);
+  if (entrypoint === 'cli') {
+    const result = spawnSync(process.execPath, ['--import', preload, dist.executable, 'format', '*.tw'],
+      { cwd: directory, encoding: 'utf8' });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('File changed while formatting');
+  } else {
+    await withMcp(async client => {
+      const result = await client.callTool({ name: 'spindle_format', arguments: { path: '*.tw' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('File changed while formatting');
+    }, ['--import', preload]);
+  }
+  expect(readFileSync(first, 'utf8')).toBe(':: Start\nOriginal\n');
+  expect(readFileSync(later, 'utf8')).toBe(edited);
+});
 
 it.each(['a', 'z'])('rejects mixed projects before checking or writing, Spindle sorts as %s (#410)', async spindle => {
   const foreign = spindle === 'a' ? 'z' : 'a';

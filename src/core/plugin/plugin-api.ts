@@ -34,6 +34,8 @@ export interface PluginContext {
   signatureLabelOffsetSupport?: boolean;
   /** The URI used by an open editor for the same file. */
   openDocumentUri?(uri: string): string | undefined;
+  /** The language reported by the editor for an open buffer. */
+  documentLanguageId?(uri: string): string | undefined;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */
   documentVersion?(uri: string): number | null;
 }

@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { canDiscoverProjectPath, findProjectFiles, isExcludedProjectFile } from './macro-sources.js';
+import { hasMagic } from 'glob';
+import { canDiscoverProjectPath, findProjectFiles, isExcludedProjectFile, isMacroSource, isTweeFile } from './macro-sources.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
 
@@ -16,7 +17,7 @@ export async function resolveFiles(pattern: string, cwd: string, tweeOnly = fals
   try {
     const stat = statSync(literal);
     if (stat.isFile()) {
-      if (tweeOnly && (!isTweeFile(literal) || !isTweeFile(realpathSync(literal)))) {
+      if (tweeOnly && (!isTweeFile(literal) || !isTweeFile(realpathSync.native(literal)))) {
         throw new Error(`Expected a .tw or .twee file: ${literal}`);
       }
       return [literal];
@@ -30,13 +31,10 @@ export async function resolveFiles(pattern: string, cwd: string, tweeOnly = fals
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    if (!hasMagic(pattern, { magicalBraces: true })) throw new Error(`File or directory not found: ${literal}`);
   }
   const files = await findProjectFiles(directory, input);
-  return [...new Set(tweeOnly ? files.filter(isTweeFile) : files)];
-}
-
-function isTweeFile(path: string): boolean {
-  return path.endsWith('.tw') || path.endsWith('.twee');
+  return [...new Set(files.filter(file => isTweeFile(file) || (!tweeOnly && isMacroSource(file))))];
 }
 
 /** Read in compiler source order before analysis or writes; failures retain their path. */
@@ -48,6 +46,19 @@ export function readFileContents(files: readonly string[]): Map<string, string> 
 export async function resolveInputs(patterns: readonly string[], cwd: string, tweeOnly = false): Promise<string[]> {
   const files = await Promise.all(patterns.map(pattern => resolveFiles(pattern, cwd, tweeOnly)));
   return [...new Set(files.flat())];
+}
+
+/** Key batch analysis and writes by the real file while retaining its selected path for reports. */
+export async function resolveInputTargets(
+  patterns: readonly string[], cwd: string, tweeOnly = false,
+): Promise<Map<string, string>> {
+  const targets = new Map<string, string>();
+  for (const path of await resolveInputs(patterns, cwd, tweeOnly)) {
+    const target = realpathSync.native(path);
+    if (tweeOnly && !isTweeFile(target)) throw new Error(`Expected a .tw or .twee file: ${path}`);
+    if (!targets.has(target)) targets.set(target, path);
+  }
+  return targets;
 }
 
 /** Path relative to `cwd` for files inside it; preserve absolute paths outside it. */
