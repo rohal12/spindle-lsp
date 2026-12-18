@@ -5,9 +5,8 @@ import { resolveInputs, readFileContents } from '../core/workspace/file-inputs.j
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { computeDiagnostics } from '../plugins/diagnostics.js';
 import type { DiagnosticOptions } from '../plugins/diagnostics.js';
-import { loadConfigFromDisk, loadConfigFile, findConfigRoot } from '../core/workspace/config-loader.js';
+import { loadConfigFile } from '../core/workspace/config-loader.js';
 import type { SpindleProjectConfig } from '../core/workspace/config-loader.js';
-import { commonDirectory } from '../core/workspace/macro-sources.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
 import type { Diagnostic } from '../core/types.js';
 import { formatPretty } from './reporters/pretty.js';
@@ -123,7 +122,7 @@ export async function runCheck(args: string[]): Promise<number> {
 
   // An explicit --config path is loaded exactly as given. Fail early (before
   // globbing) if it cannot be read or parsed.
-  let explicitConfig: SpindleProjectConfig | null = null;
+  let explicitConfig: SpindleProjectConfig | undefined;
   if (options.configPath) {
     try {
       explicitConfig = loadConfigFile(resolve(cwd, options.configPath));
@@ -154,31 +153,16 @@ export async function runCheck(args: string[]): Promise<number> {
     return 0;
   }
 
-  // Load project config — unless given explicitly, search from the common
-  // ancestor of matched files, walking up to find the config file (covers
-  // running from a different cwd)
-  // Common directory of all matched files: the project's builtin macros
-  // (its installed @rohal12/spindle) and its config are found from here
-  const commonDir = commonDirectory(uniqueFiles);
-
-  let projectConfig: SpindleProjectConfig;
-  if (explicitConfig) {
-    projectConfig = explicitConfig;
-  } else {
-    const configRoot = findConfigRoot(commonDir);
-    try {
-      projectConfig = loadConfigFromDisk(configRoot);
-    } catch (error) {
-      console.error(escapeTerminalText(error instanceof Error ? error.message : String(error)));
-      return 1;
-    }
-  }
-
-  // Load files
   const fileContents = new Map([...contents].map(([path, text]) => [pathToFileURL(path).toString(), text]));
 
   // Analyze the complete story, while reporting only the selected files below.
-  const workspace = await createBatchWorkspace(uniqueFiles, fileContents, projectConfig);
+  let workspace;
+  try {
+    workspace = await createBatchWorkspace(uniqueFiles, fileContents, explicitConfig, cwd);
+  } catch (error) {
+    console.error(escapeTerminalText(error instanceof Error ? error.message : String(error)));
+    return 1;
+  }
 
   try {
     // Spindle's rules do not apply to a story in another format: report

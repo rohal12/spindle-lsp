@@ -8,6 +8,7 @@ import { parseTwee, StoryBuilder } from '@rohal12/twee-ts';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { checkFormatting, formatFiles } from '../../src/mcp/server.js';
+import { findProjectRoot } from '../../src/core/workspace/macro-sources.js';
 import { buildProjectFormatContext } from '../../src/plugins/format.js';
 import { buildDist, type DistBuild } from './support/dist-build.js';
 
@@ -24,6 +25,133 @@ afterEach(() => rmSync(directory, { recursive: true, force: true }));
 const metadata = (format: string, version = '0.60.0') =>
   `:: StoryData\n${JSON.stringify({ format, 'format-version': version })}\n`;
 const skipped = 'Skipped: story format is SugarCube, not Spindle';
+
+function cli(...args: string[]) {
+  return spawnSync(process.execPath, [dist.executable, ...args], { cwd: directory, encoding: 'utf8' });
+}
+
+async function withMcp(run: (client: Client) => Promise<void>): Promise<void> {
+  const client = new Client({ name: 'batch-workspace-regression', version: '0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory,
+    env: { ...process.env } as Record<string, string>, stderr: 'ignore',
+  }));
+  try { await run(client); } finally { await client.close(); }
+}
+
+it.each(['a', 'z'])('rejects mixed projects before checking or writing, Spindle sorts as %s (#410)', async spindle => {
+  const foreign = spindle === 'a' ? 'z' : 'a';
+  const spindleFile = join(spindle, 'story.tw');
+  const foreignFile = join(foreign, 'story.tw');
+  const source = metadata('Spindle') + '::  Start\n{unrecognizedMacro}\n';
+  const literal = metadata('SugarCube') + '::  Start\n<<print `a\n   b`>>\n';
+  for (const [root, file, text] of [[spindle, spindleFile, source], [foreign, foreignFile, literal]]) {
+    mkdirSync(join(directory, root));
+    writeFileSync(join(directory, root, 'package.json'), '{}');
+    writeFileSync(join(directory, file), text);
+  }
+  expect(cli('check', spindle, '--format', 'json').stdout).toContain('SP100');
+  expect(cli('format', '--check', foreign).stderr).toContain(skipped);
+  for (const args of [['check', '.'], ['format', '--check', '.'], ['format', '.']]) {
+    const result = cli(...args);
+    expect(result.status).toBeGreaterThan(0);
+    expect(result.stderr).toContain('multiple story projects');
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_check', 'spindle_format_check', 'spindle_format']) {
+      const result = await client.callTool({ name, arguments: { path: '.' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('multiple story projects');
+    }
+  });
+  expect(readFileSync(join(directory, spindleFile), 'utf8')).toBe(source);
+  expect(readFileSync(join(directory, foreignFile), 'utf8')).toBe(literal);
+});
+
+it('keeps markerless sibling context for selected nested files (#411)', async () => {
+  rmSync(join(directory, 'package.json'));
+  mkdirSync(join(directory, 'chapters'));
+  expect(findProjectRoot(join(directory, 'chapters'))).toBe(join(directory, 'chapters'));
+  const file = 'chapters/story.tw';
+  const source = '::  Start\n[[Hall]]\n{unrecognizedMacro}\n';
+  writeFileSync(join(directory, file), source);
+  writeFileSync(join(directory, 'meta.tw'), metadata('SugarCube') + ':: Hall\nRoom\n');
+  for (const path of [file, '.']) {
+    expect(cli('check', path, '--format', 'json').stderr).toContain(skipped);
+    expect(cli('format', '--check', path).stderr).toContain(skipped);
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_check', 'spindle_format_check', 'spindle_format']) {
+      const result = await client.callTool({ name, arguments: { path: file } });
+      expect(result.isError).not.toBe(true);
+      expect(JSON.stringify(result.content)).toContain(skipped);
+    }
+    writeFileSync(join(directory, 'meta.tw'), metadata('Spindle') + ':: Hall\nRoom\n');
+    const checked = await client.callTool({ name: 'spindle_check', arguments: { path: file } });
+    expect(JSON.stringify(checked.content)).toContain('SP100');
+    expect(JSON.stringify(checked.content)).not.toContain('SP300');
+  });
+  const report = cli('check', file, '--format', 'json');
+  expect(report.stdout).toContain('SP100');
+  expect(report.stdout).not.toContain('SP300');
+  expect(readFileSync(join(directory, file), 'utf8')).toBe(source);
+});
+
+it('keeps non-Twee files out of CLI and MCP formatting (#421)', async () => {
+  const outside = {
+    'macros.js': 'const literal = `a\n    b`;  \n',
+    'package.json': '{}  \n',
+    'README.md': '# Heading\nLine break  \n',
+  };
+  for (const [file, text] of Object.entries(outside)) writeFileSync(join(directory, file), text);
+  const story = '::  Start\nStory  \n';
+  const file = join(directory, 'story.tw');
+  writeFileSync(file, story);
+  symlinkSync('macros.js', join(directory, 'alias.tw'));
+  const check = cli('format', '--check', '*');
+  expect(check.status, check.stderr).toBe(1);
+  expect(check.stdout).toContain('1 file would be reformatted');
+  for (const path of ['macros.js', 'alias.tw']) {
+    expect(cli('format', 'story.tw', path).stderr).toContain('Expected a .tw or .twee file');
+  }
+  expect(readFileSync(file, 'utf8')).toBe(story);
+  expect(cli('format', '*').status).toBe(0);
+  writeFileSync(file, story);
+  await withMcp(async client => {
+    for (const name of ['spindle_format_check', 'spindle_format']) {
+      for (const path of ['macros.js', 'alias.tw']) {
+        const rejected = await client.callTool({ name, arguments: { path } });
+        expect(rejected.isError).toBe(true);
+        expect(JSON.stringify(rejected.content)).toContain('Expected a .tw or .twee file');
+      }
+      const result = await client.callTool({ name, arguments: { path: '*' } });
+      expect(result.isError).not.toBe(true);
+      const data = JSON.parse((result.content as { text: string }[])[0].text);
+      expect(data.needsFormatting ?? data.files).toEqual(['story.tw']);
+    }
+  });
+  expect(readFileSync(file, 'utf8')).toBe(':: Start\nStory\n');
+  for (const [name, text] of Object.entries(outside)) expect(readFileSync(join(directory, name), 'utf8')).toBe(text);
+});
+
+it.each([
+  ['--chek'],
+  ['--max-line-length', '--check', 'story.tw'],
+  ['--max-line-length=40x', 'story.tw'],
+  ['--max-line-length=0', 'story.tw'],
+  ['--max-line-length=-2', 'story.tw'],
+  ['--max-line-length=oops', '--max-line-length=40', 'story.tw'],
+].map(args => ({ args })))('rejects invalid formatter options $args before writes (#422)', ({ args }) => {
+  const story = '::  Start\nStory  \n';
+  const file = join(directory, 'story.tw');
+  writeFileSync(file, story);
+  const result = cli('format', ...args);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain('spindle-lsp format');
+  expect(readFileSync(file, 'utf8')).toBe(story);
+  expect(cli('format', '--max-line-length', '40', '--check', 'story.tw').status).toBe(1);
+  expect(readFileSync(file, 'utf8')).toBe(story);
+});
 
 it.each([' \t', '\u00a0', '\u0085'])('protects foreign literals across CLI and MCP with StoryData whitespace %j (#386)', async space => {
   const file = join(directory, 'story.tw');

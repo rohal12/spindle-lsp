@@ -6,8 +6,9 @@ import {
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { readRegularFile } from '../core/workspace/regular-files.js';
+import { canonicalSourceUri } from '../core/workspace/source-order.js';
 
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { loadPlugins } from '../core/plugin/plugin-loader.js';
@@ -68,9 +69,11 @@ export function startServer(args: string[]): void {
     ? createConnection(ProposedFeatures.all)
     : createConnection(ProposedFeatures.all, process.stdin, process.stdout);
   const documents = new Map<string, TextDocument>();
+  const editorUris = new Map<string, string>();
   let workspace: WorkspaceModel;
   let activePlugins: SpindlePlugin[] = [];
   let workspaceRoot: string | undefined;
+  let otherRoots: string[] = [];
   let startupWarning: string | undefined;
   let completeInitialScan: () => void;
   const initialScan = new Promise<void>(resolve => { completeInitialScan = resolve; });
@@ -80,12 +83,16 @@ export function startServer(args: string[]): void {
     const initOptions = (params.initializationOptions ?? {}) as Partial<SpindleConfig>;
 
     // Determine workspace root from LSP params (try multiple sources)
-    workspaceRoot =
+    const root =
       (initOptions.workspaceRoot !== undefined ? uriToFsPath(initOptions.workspaceRoot) : undefined) ??
       (params.workspaceFolders?.[0]?.uri
         ? uriToFsPath(params.workspaceFolders[0].uri)
         : undefined) ??
       (params.rootUri ? uriToFsPath(params.rootUri) : undefined);
+    workspaceRoot = root === undefined ? undefined : resolve(root);
+    otherRoots = (params.workspaceFolders ?? [])
+      .map(folder => resolve(uriToFsPath(folder.uri)))
+      .filter(folder => folder !== workspaceRoot);
 
     // Load project config from disk if we have a workspace root
     let projectConfig: ReturnType<typeof loadConfigFromDisk> = { macros: {} };
@@ -131,6 +138,9 @@ export function startServer(args: string[]): void {
       plugin.initialize({
         connection: pluginConnection, workspace, config,
         canApplyEdit: params.capabilities.workspace?.applyEdit === true,
+        signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
+          ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
+        openDocumentUri: uri => editorUris.get(canonicalSourceUri(uri)),
         ...(params.capabilities.workspace?.workspaceEdit?.documentChanges
           ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
       });
@@ -186,11 +196,11 @@ export function startServer(args: string[]): void {
     if (workspace) {
       setImmediate(async () => {
         try {
-          const fileContents = await scanWorkspaceFiles(workspaceRoot);
+          const fileContents = await scanWorkspaceFiles(workspaceRoot, belongsToModel);
           console.error('[spindle-lsp] scanned', fileContents.size, 'files from root:', workspaceRoot ?? 'undefined');
           // Documents opened in the editor while the scan ran are
           // authoritative — don't replace their (possibly unsaved) text.
-          for (const uri of documents.keys()) {
+          for (const uri of editorUris.keys()) {
             fileContents.delete(uri);
           }
           workspace.initialize(fileContents);
@@ -208,14 +218,29 @@ export function startServer(args: string[]): void {
 
   // --- Document synchronization ---
 
+  /** The selected model never absorbs a source from another declared folder. */
+  function belongsToModel(fsPath: string): boolean {
+    return !isAbsolute(fsPath) || !otherRoots.some(root => isWithin(fsPath, root)
+      && (!workspaceRoot || !isWithin(fsPath, workspaceRoot) || isWithin(root, workspaceRoot)));
+  }
+
   /** Match automatic discovery when an editor buffer no longer owns a source. */
   function canDiscoverWorkspaceFile(fsPath: string): boolean {
-    return (!workspaceRoot || isWithin(fsPath, workspaceRoot))
+    return belongsToModel(fsPath)
+      && (!workspaceRoot || isWithin(fsPath, workspaceRoot))
       && !isExcludedProjectFile(fsPath, workspaceRoot)
       && canDiscoverProjectPath(fsPath, workspaceRoot ?? dirname(fsPath));
   }
 
+  function syncEditorDocument(doc: TextDocument, identity: string): void {
+    const previous = editorUris.get(identity) ?? identity;
+    if (previous !== doc.uri && workspace.documents.has(previous)) workspace.documents.close(previous);
+    editorUris.set(identity, doc.uri);
+    workspace.documents.update(doc.uri, doc.getText(), doc.version);
+  }
+
   connection.onDidOpenTextDocument(({ textDocument }) => {
+    if (!workspace || !belongsToModel(uriToFsPath(textDocument.uri))) return;
     const doc = TextDocument.create(
       textDocument.uri,
       textDocument.languageId,
@@ -223,9 +248,7 @@ export function startServer(args: string[]): void {
       textDocument.text,
     );
     documents.set(textDocument.uri, doc);
-    if (workspace) {
-      workspace.documents.open(textDocument.uri, textDocument.text);
-    }
+    syncEditorDocument(doc, canonicalSourceUri(textDocument.uri));
   });
 
   connection.onDidChangeTextDocument(({ textDocument, contentChanges }) => {
@@ -237,33 +260,39 @@ export function startServer(args: string[]): void {
         textDocument.version,
       );
       documents.set(textDocument.uri, updated);
-      if (workspace) {
-        workspace.documents.update(textDocument.uri, updated.getText());
-      }
+      syncEditorDocument(updated, canonicalSourceUri(textDocument.uri));
     }
   });
 
   connection.onDidCloseTextDocument(({ textDocument }) => {
     documents.delete(textDocument.uri);
-    if (workspace) {
-      // Retain discoverable workspace files from disk after their tab closes.
-      // External, excluded and linked files belong only to their open buffers.
-      try {
-        const fsPath = uriToFsPath(textDocument.uri);
-        if (!canDiscoverWorkspaceFile(fsPath)) {
-          workspace.documents.close(textDocument.uri);
-        } else {
-          const text = readRegularFile(fsPath);
-          workspace.documents.update(textDocument.uri, text);
-        }
-      } catch {
-        // File no longer readable (deleted / outside workspace) — remove it
-        workspace.documents.close(textDocument.uri);
-      }
+    const identity = canonicalSourceUri(textDocument.uri);
+    if (editorUris.get(identity) !== textDocument.uri) return;
+
+    const otherEditor = [...documents.values()].find(doc => canonicalSourceUri(doc.uri) === identity);
+    if (otherEditor) {
+      syncEditorDocument(otherEditor, identity);
+      return;
     }
+    editorUris.delete(identity);
+    if (identity !== textDocument.uri) workspace.documents.close(textDocument.uri);
+    refreshDiskDocument(identity, uriToFsPath(identity));
   });
 
   // --- File watcher events ---
+
+  /** Refresh discoverable disk sources and drop deleted, excluded or unreadable files. */
+  function refreshDiskDocument(uri: string, fsPath: string, deleted = false): void {
+    if (!deleted && canDiscoverWorkspaceFile(fsPath)) {
+      try {
+        workspace.documents.update(uri, readRegularFile(fsPath));
+        return;
+      } catch {
+        // The source disappeared or became unreadable.
+      }
+    }
+    if (workspace.documents.has(uri)) workspace.documents.close(uri);
+  }
 
   /** Re-read the project config and replace the user macro overrides. */
   function reloadProjectConfig(): void {
@@ -285,6 +314,8 @@ export function startServer(args: string[]): void {
 
     let configChanged = false;
     for (const change of changes) {
+      const fsPath = uriToFsPath(change.uri);
+      if (!belongsToModel(fsPath)) continue;
       // Config files are not story documents — reload macro config instead
       if (isConfigFileUri(change.uri)) {
         configChanged = true;
@@ -293,32 +324,8 @@ export function startServer(args: string[]): void {
 
       // The editor owns open documents: ignore disk changes/deletions until
       // didClose, which re-reads the file from disk (or removes it).
-      if (documents.has(change.uri)) continue;
-
-      // Match the scan's exclusions, including links in any ancestor directory.
-      // Remove an old automatic entry if its path became a link since ingestion.
-      const fsPath = uriToFsPath(change.uri);
-      if (!canDiscoverWorkspaceFile(fsPath)) {
-        workspace.documents.close(change.uri);
-        continue;
-      }
-
-      if (change.type === FileChangeType.Deleted) {
-        workspace.documents.close(change.uri);
-      } else {
-        // Created or Changed — re-read from disk
-        try {
-          const text = readRegularFile(fsPath);
-          if (workspace.documents.has(change.uri)) {
-            workspace.documents.update(change.uri, text);
-          } else {
-            workspace.documents.open(change.uri, text);
-          }
-        } catch {
-          // Remove stale entries if a source disappeared or changed type.
-          workspace.documents.close(change.uri);
-        }
-      }
+      const identity = canonicalSourceUri(change.uri);
+      if (!editorUris.has(identity)) refreshDiskDocument(identity, fsPath, change.type === FileChangeType.Deleted);
     }
 
     if (configChanged) {
@@ -344,6 +351,7 @@ export function startServer(args: string[]): void {
  */
 async function scanWorkspaceFiles(
   root: string | undefined,
+  include: (fsPath: string) => boolean,
 ): Promise<Map<string, string>> {
   const contents = new Map<string, string>();
   if (!root) return contents;
@@ -354,6 +362,7 @@ async function scanWorkspaceFiles(
       ...await findMacroSourceFiles(root),
     ];
     for (const filePath of files) {
+      if (!include(filePath)) continue;
       try {
         const text = readRegularFile(filePath);
         const uri = fsPathToUri(filePath);

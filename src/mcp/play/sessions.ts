@@ -118,6 +118,7 @@ export interface PlaySessionsOptions {
 interface Entry {
   session: PlaySession;
   timer: NodeJS.Timeout;
+  pending: Promise<void>;
 }
 
 /** Owns the open play sessions: ids, the cap, idle expiry and shutdown. */
@@ -180,7 +181,7 @@ export class PlaySessions {
         throw error;
       }
       const id = this.newId();
-      this.entries.set(id, { session, timer: this.armTimer(id) });
+      this.entries.set(id, { session, timer: this.armTimer(id), pending: Promise.resolve() });
       return { session: id, observation, notes };
     } finally {
       this.starting--;
@@ -188,6 +189,18 @@ export class PlaySessions {
   }
 
   get(id: string): PlaySession {
+    return this.getEntry(id).session;
+  }
+
+  /** Queue a complete operation, including any follow-up worker commands. */
+  async run<T>(id: string, operation: (session: PlaySession) => Promise<T>): Promise<T> {
+    const entry = this.getEntry(id);
+    const result = entry.pending.then(() => operation(this.get(id)));
+    entry.pending = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private getEntry(id: string): Entry {
     const entry = this.entries.get(id);
     if (!entry) throw unknownSession(id);
     if (entry.session.closed) {
@@ -196,14 +209,14 @@ export class PlaySessions {
     }
     clearTimeout(entry.timer);
     entry.timer = this.armTimer(id);
-    return entry.session;
+    return entry;
   }
 
   async stop(id: string): Promise<void> {
-    const entry = this.entries.get(id);
-    if (!entry) throw unknownSession(id);
-    this.forget(id);
-    await entry.session.close();
+    await this.run(id, async session => {
+      this.forget(id);
+      await session.close();
+    });
   }
 
   async closeAll(): Promise<void> {

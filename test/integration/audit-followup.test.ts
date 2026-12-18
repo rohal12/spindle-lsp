@@ -96,7 +96,11 @@ it.each(['json', 'yaml', 'package'])('W74/HEADER/STRUCTURE/CONFIGURED-ARGS/PRETT
     } finally { clearTimeout(timer!); }
   };
   try {
-    await request('initialize', { processId: null, rootUri: pathToFileURL(directory).toString(), capabilities: {} });
+    await request('initialize', {
+      processId: null,
+      rootUri: pathToFileURL(directory).toString(),
+      capabilities: { textDocument: { signatureHelp: { signatureInformation: { parameterInformation: { labelOffsetSupport: true } } } } },
+    });
     await conn.sendNotification('initialized', {});
     await conn.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: 'twee', version: 1, text } });
     const declarationRefs = await request('textDocument/references', { textDocument, position: at('"hello"', 2), context: { includeDeclaration: true } });

@@ -7,6 +7,7 @@ import { compile } from '@rohal12/twee-ts';
 import { openPlaySession } from '@rohal12/spindle/play';
 import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
+import { parse as parseYaml } from 'yaml';
 import {
   createMessageConnection,
   StreamMessageReader,
@@ -15,7 +16,7 @@ import {
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CompletionItem, Hover, InlayHint, SignatureHelp } from 'vscode-languageserver';
+import type { CodeAction, CompletionItem, Hover, InlayHint, Location, SignatureHelp, SymbolInformation, WorkspaceEdit } from 'vscode-languageserver';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
 import { getCompletions } from '../../src/plugins/completions.js';
@@ -715,6 +716,7 @@ async function startLsp(
   rootDir: string,
   initializationOptions: Record<string, unknown> = {},
   capabilities: Record<string, unknown> = {},
+  folders?: string[],
 ): Promise<LspSession> {
   const proc = spawn(process.execPath, [serverBundle, '--stdio'], {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -744,6 +746,7 @@ async function startLsp(
     rootUri: pathToFileURL(rootDir).toString(),
     capabilities,
     initializationOptions,
+    workspaceFolders: folders?.map(root => ({ uri: pathToFileURL(root).href, name: root })),
   });
   await conn.sendNotification('initialized', {});
 
@@ -1228,6 +1231,150 @@ describe('Integration: LSP server over stdio', () => {
       await watchedFileChanged(session, uri, type);
       expect(await symbols()).toEqual(local);
     }
+  });
+
+  it.each([false, true])('keeps navigation and rename in the selected root, nested=%s (#423)', async nested => {
+    const dir = makeTempWorkspace({ 'story.tw': ':: Start\n[[Lobby]]\n:: Lobby\nLocal\n' });
+    const other = nested ? join(dir, 'nested') : makeTempWorkspace();
+    if (nested) mkdirSync(other);
+    const foreign = ':: Start\n[[Lobby]]\n:: Lobby\nOther\n';
+    writeFileSync(join(other, 'story.tw'), foreign);
+    const localUri = uriFor(dir, 'story.tw');
+    const foreignUri = uriFor(other, 'story.tw');
+    const session = await startLsp(dir, {}, {}, [dir, other]);
+    const at = { textDocument: { uri: localUri }, position: { line: 1, character: 4 } };
+    const verify = async () => {
+      const definition = await session.conn.sendRequest<Location>('textDocument/definition', at);
+      expect(definition).toMatchObject({ uri: localUri, range: { start: { line: 2, character: 0 } } });
+      const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', { ...at, newName: 'Room' });
+      expect(Object.keys(rename.changes!)).toEqual([localUri]);
+      expect(rename.changes![localUri]).toHaveLength(2);
+    };
+    await verify();
+    await didOpen(session, foreignUri, foreign);
+    await verify();
+    expect(await documentSymbolNames(session, foreignUri)).toEqual([]);
+    await didClose(session, foreignUri);
+    await watchedFileChanged(session, foreignUri, 2);
+    await verify();
+  });
+
+  it('uses one file identity from the initial scan through close and watch events (#414)', async () => {
+    const name = 'a@chapter.tw';
+    const dir = makeTempWorkspace({ [name]: ':: Disk\nOn disk.\n', 'story.tw': ':: Start\n[[Edited]]\n[[Disk]]\n' });
+    const diskUri = uriFor(dir, name);
+    const editorUri = diskUri.replace(/^file:\/\//, 'file://localhost').replaceAll('@', '%40');
+    const session = await startLsp(dir);
+    const symbols = async () => (await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' }))
+      .filter(symbol => [diskUri, editorUri].includes(symbol.location.uri))
+      .map(symbol => [symbol.name, symbol.location.uri]);
+    const definition = (line: number) => session.conn.sendRequest<Location | null>('textDocument/definition', {
+      textDocument: { uri: uriFor(dir, 'story.tw') }, position: { line, character: 4 },
+    });
+    await didOpen(session, editorUri, ':: Unsaved\nIn editor.\n');
+    expect(await symbols()).toEqual([['Unsaved', editorUri]]);
+    expect(await documentSymbolNames(session, editorUri)).toEqual(['Unsaved']);
+    expect(await definition(2)).toBeNull();
+    await didChangeFull(session, editorUri, 2, ':: Edited\nChanged in editor.\n');
+    writeFileSync(join(dir, name), ':: DiskChanged\nChanged on disk.\n');
+    await watchedFileChanged(session, diskUri, 2);
+    expect(await symbols()).toEqual([['Edited', editorUri]]);
+    expect(await definition(1)).toMatchObject({ uri: editorUri });
+    await didClose(session, editorUri);
+    expect(await symbols()).toEqual([['DiskChanged', diskUri]]);
+    writeFileSync(join(dir, name), ':: Watched\nChanged again.\n');
+    await watchedFileChanged(session, editorUri, 2);
+    expect(await symbols()).toEqual([['Watched', diskUri]]);
+    unlinkSync(join(dir, name));
+    await watchedFileChanged(session, editorUri, 3);
+    expect(await symbols()).toEqual([]);
+    writeFileSync(join(dir, 'story.tw'), ':: Start\n[[Shared]]\n:: Shared\nLater in source order.\n');
+    const storyUri = uriFor(dir, 'story.tw');
+    await watchedFileChanged(session, storyUri, 2);
+    await didOpen(session, editorUri, ':: Shared\nEarlier in source order.\n');
+    expect(await definition(1)).toMatchObject({ uri: storyUri });
+  });
+
+  it('fails a stale create-config action before applying its YAML insertion (#415)', async () => {
+    const text = ':: Start\n{unknownOne}\n{unknownTwo}\n';
+    const dir = makeTempWorkspace({ 'story.tw': text });
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges: true, resourceOperations: ['create'] } } });
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, text);
+    const diagnostics = await session.waitForDiagnostics(uri, ds => ds.filter(d => d.code === 'SP100').length === 2);
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri },
+      range: { start: { line: 1, character: 0 }, end: { line: 3, character: 0 } },
+      context: { diagnostics: diagnostics.filter(d => d.code === 'SP100') },
+    });
+    const path = join(dir, 'spindle.config.yaml');
+    const apply = (name: string) => {
+      const action = actions.find(candidate => candidate.title === `Add '${name}' to spindle.config.yaml`);
+      const changes = action?.edit?.documentChanges;
+      expect(changes).toHaveLength(2);
+      const [create, insert] = changes!;
+      if (!('kind' in create) || create.kind !== 'create' || !('edits' in insert)) {
+        throw new Error('Expected an ordered create and insertion');
+      }
+      expect(create.uri).toBe(pathToFileURL(path).href);
+      try {
+        writeFileSync(path, '', { flag: create.options?.overwrite ? 'w' : 'wx' });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (!create.options?.ignoreIfExists) return false;
+      }
+      const document = TextDocument.create(create.uri, 'yaml', 0, readFileSync(path, 'utf8'));
+      writeFileSync(path, TextDocument.applyEdits(document, insert.edits));
+      return true;
+    };
+    expect(apply('unknownOne')).toBe(true);
+    expect(apply('unknownTwo')).toBe(false);
+    expect(parseYaml(readFileSync(path, 'utf8'))).toEqual({ macros: { unknownOne: { description: '' } } });
+  });
+
+  it.each([true, false])('uses the open config for a macro quick fix, on disk=%s (#414)', async onDisk => {
+    const configName = 'spindle.config.yaml';
+    const text = ':: Start\n{unknownMacro}\n';
+    const dir = makeTempWorkspace({
+      'story.tw': text,
+      ...(onDisk ? { [configName]: 'macros: {}\n' } : {}),
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const editorUri = uriFor(dir, configName).replace(/^file:\/\//, 'file://localhost');
+    const config = '# Unsaved comment\nmacros:\n  existing:\n    description: Unsaved macro\n';
+    await didOpen(session, editorUri, config);
+    await didOpen(session, uri, text);
+    const diagnostics = await session.waitForDiagnostics(uri, ds => ds.some(d => d.code === 'SP100'));
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri },
+      range: { start: { line: 1, character: 0 }, end: { line: 2, character: 0 } },
+      context: { diagnostics: diagnostics.filter(d => d.code === 'SP100') },
+    });
+    const changes = actions.find(action => action.title === `Add 'unknownMacro' to ${configName}`)?.edit?.changes;
+    expect(Object.keys(changes ?? {})).toEqual([editorUri]);
+    const document = TextDocument.create(editorUri, 'yaml', 1, config);
+    expect(parseYaml(TextDocument.applyEdits(document, changes![editorUri]))).toEqual({
+      macros: { existing: { description: 'Unsaved macro' }, unknownMacro: { description: '' } },
+    });
+  });
+
+  it.each([undefined, false, true])('negotiates duplicate signature labels, labelOffsetSupport=%s (#417)', async labelOffsetSupport => {
+    const dir = makeTempWorkspace({
+      'story.tw': ':: Start\n{sample 1 2}\n',
+      'spindle.config.json': JSON.stringify({ macros: { sample: {
+        parameters: ['number &+ number'], parameterDocs: [{ name: 'value' }, { name: 'value' }],
+      } } }),
+    });
+    const session = await startLsp(dir, {}, labelOffsetSupport === undefined ? {} : {
+      textDocument: { signatureHelp: { signatureInformation: { parameterInformation: { labelOffsetSupport } } } },
+    });
+    const help = await session.conn.sendRequest<SignatureHelp>('textDocument/signatureHelp', {
+      textDocument: { uri: uriFor(dir, 'story.tw') }, position: { line: 1, character: 10 },
+    });
+    expect(help.signatures[0].label).toBe('{sample value value}');
+    expect(help.signatures[0].parameters?.map(parameter => parameter.label)).toEqual(labelOffsetSupport
+      ? [[8, 13], [14, 19]] : ['value', 'value']);
   });
 
   it('removes external macro definitions when their tab closes (#373)', async () => {

@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdir } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { glob } from 'glob';
 import type { Path } from 'glob';
 
@@ -32,6 +32,13 @@ function isExcludedSegment(segment: string): boolean {
 
 /** Whether a URI or path names a JS/TS macro source file. */
 export function isMacroSource(uriOrPath: string): boolean {
+  if (/^file:/i.test(uriOrPath) && /[%?#]/.test(uriOrPath)) {
+    try {
+      return MACRO_SOURCE_PATTERN.test(fileURLToPath(uriOrPath));
+    } catch {
+      return false;
+    }
+  }
   return MACRO_SOURCE_PATTERN.test(uriOrPath);
 }
 
@@ -119,38 +126,32 @@ const PROJECT_ROOT_MARKERS = ['package.json', '.git'];
 /**
  * The root of the project containing `dir`: the nearest directory, from
  * `dir` upwards, holding a spindle config file, a package.json or .git.
- * Falls back to `dir` itself if there is none.
+ * Falls back to the supplied directory if there is no marker.
  */
-export function findProjectRoot(dir: string): string {
+export function findProjectRoot(dir: string, fallback = dir): string {
   for (let search = dir; ; search = dirname(search)) {
     if (findConfigFile(search)
       || PROJECT_ROOT_MARKERS.some(marker => existsSync(join(search, marker)))) {
       return search;
     }
-    if (dirname(search) === search) return dir;
+    if (dirname(search) === search) return fallback;
   }
 }
 
 /**
- * Add the JS/TS macro sources of the project containing `dir` to
- * `contents` (file URI to text), keeping documents already present.
- * Used by one-shot checks (CLI, MCP), which load these files for macro
- * discovery only.
+ * Add the selected project's sources without replacing explicitly supplied
+ * contents or loading sources from independently marked nested projects.
  */
-export function addProjectMacroSources(
-  contents: Map<string, string>,
-  dir: string,
-): Promise<void> {
-  return addProjectSources(contents, dir, MACRO_SOURCE_GLOB);
-}
-
-/** Add discovered project context without replacing explicitly supplied contents. */
 export async function addProjectSources(
   contents: Map<string, string>,
-  dir: string,
-  pattern: string,
+  root: string,
 ): Promise<void> {
-  for (const filePath of await findProjectFiles(findProjectRoot(dir), pattern)) {
+  const [stories, macros] = await Promise.all([
+    findProjectFiles(root, '**/*.{tw,twee}'),
+    findMacroSourceFiles(root),
+  ]);
+  for (const filePath of [...stories, ...macros]) {
+    if (findProjectRoot(dirname(filePath), root) !== root) continue;
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
     try {

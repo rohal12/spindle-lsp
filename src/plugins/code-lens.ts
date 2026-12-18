@@ -53,12 +53,15 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     .filter(w => w.uri === uri)
     .map(w => [w.range.start.line, w.name] as const));
   const widgetCounts = new Map<string, number>();
+  const effective = new Set(workspace.passages.getEffectivePassages());
   let bracketLinkCount = 0;
   const passageCounts = new Map<string, number>();
   for (const docUri of workspace.documents.getUris()) {
     const doc = workspace.markup.get(docUri);
     if (!doc) continue;
-    for (const passage of doc.passages) bracketLinkCount += passage.bracketLinks.length;
+    for (const passage of doc.passages) {
+      if (effective.has(passage.passage)) bracketLinkCount += passage.bracketLinks.length;
+    }
     for (const ref of documentPassageRefs(doc)) {
       passageCounts.set(ref.name, (passageCounts.get(ref.name) ?? 0) + 1);
     }
@@ -69,7 +72,7 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
   // Aggregate once for all widget lenses, using the tooling's invocation attribution.
   if (widgetCounts.size > 0) {
     for (const { head } of workspaceMacroHeads(workspace)) {
-      if (!head.invocation || head.closing) continue;
+      if (!head.invocation || head.closing || !effective.has(head.passage.passage)) continue;
       const name = head.name.toLowerCase();
       const count = widgetCounts.get(name);
       if (count !== undefined) widgetCounts.set(name, count + 1);

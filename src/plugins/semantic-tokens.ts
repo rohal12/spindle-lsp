@@ -105,12 +105,13 @@ export function computeSemanticTokensAbsolute(
 
   for (const passage of doc.passages) {
     const headerLine = passage.passage.headerEnd.start.line;
+    const lineStart = doc.lineStarts[headerLine];
+    const delimiter = doc.text.indexOf('::', lineStart);
 
-    // Emit passage header tokens
-    // :: token (behind the BOM a client's first line may start with)
+    // This line is a recognized header, possibly prefixed by a BOM.
     tokens.push({
       line: headerLine,
-      startChar: headerLine === 0 && doc.text.charCodeAt(0) === 0xfeff ? 1 : 0,
+      startChar: delimiter - lineStart,
       length: 2,
       tokenType: encodeType('namespace'),
       tokenModifiers: 0,

@@ -30,6 +30,10 @@ export interface PluginContext {
   config: SpindleConfig;
   /** Whether commands can ask this client to apply an edit. */
   canApplyEdit?: boolean;
+  /** Whether signature parameter labels can use offsets into the signature. */
+  signatureLabelOffsetSupport?: boolean;
+  /** The URI used by an open editor for the same file. */
+  openDocumentUri?(uri: string): string | undefined;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */
   documentVersion?(uri: string): number | null;
 }

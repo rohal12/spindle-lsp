@@ -145,6 +145,7 @@ function getMacroCompletions(workspace: WorkspaceModel): CompletionItem[] {
   const items: CompletionItem[] = [];
 
   for (const macro of workspace.macros.getAllMacros()) {
+    if (workspace.widgets.getEffectiveWidget(macro.name)) continue;
     items.push({
       label: macro.name,
       kind: 3, // CompletionItemKind.Function

@@ -216,6 +216,7 @@ export function findWidgetReferences(
   // included, and its {/widgetName} closing tags when the name takes a body
   const lowerName = widgetName.toLowerCase();
   const isBlock = workspace.isContainer(widgetName);
+  const implicitPassages = lowerName === 'link' ? new Set(workspace.passages.getEffectivePassages()) : undefined;
 
   const calls = workspace.documents.getUris().flatMap(uri => {
     const doc = workspace.markup.get(uri);
@@ -224,10 +225,12 @@ export function findWidgetReferences(
       .filter(head => head.invocation && head.name.toLowerCase() === lowerName
         && (!head.closing || (isBlock && includeClosingTags)))
       .map(head => ({ uri, range: head.range }));
-    if (lowerName !== 'link') return explicit;
-    return explicit.concat(doc.passages.flatMap(passage => passage.bracketLinks.map(token => ({
-      uri, range: passage.range(token.start, token.end), implicit: true as const,
-    }))));
+    if (!implicitPassages) return explicit;
+    return explicit.concat(doc.passages.flatMap(passage =>
+      implicitPassages.has(passage.passage) ? passage.bracketLinks.map(token => ({
+        uri, range: passage.range(token.start, token.end), implicit: true as const,
+      })) : [],
+    ));
   });
 
   return locations.concat(calls);

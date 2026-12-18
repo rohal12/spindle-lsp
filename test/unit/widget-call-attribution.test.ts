@@ -252,6 +252,23 @@ it('counts mixed calls across documents, rejects rename from either origin, and 
   expect(computeDiagnostics(uri, model).filter(d => d.code === 'SP303')).toHaveLength(1);
 });
 
+it.each([false, true])('allows link widget rename with a superseded bracket call, cross-file=%s (#416)', crossFile => {
+  const setup = ':: W [widget]\n{widget "link" @a @b}{@a}:{@b}{/widget}\n:: Start\n[[Go->Hall]]\n';
+  const live = ':: Start\n{link "Go" "Hall"}\n:: Hall\nRoom';
+  const model = workspace(setup + (crossFile ? '' : live));
+  const liveUri = crossFile ? 'file:///z.tw' : uri;
+  if (crossFile) model.documents.open(liveUri, live);
+  const widget = model.widgets.getWidget('link')!;
+  const counts = () => computeCodeLenses(uri, model).find(lens => lens.range.start.line === widget.range.start.line)?.command.title;
+  expect(counts()).toBe('1 usage');
+  const edits = computeRename(uri, widget.nameRange.start, 'customlink', model);
+  const changed = TextDocument.applyEdits(TextDocument.create(liveUri, 'twee', 1, model.documents.getText(liveUri)!), edits.get(liveUri)!);
+  expect(changed).toContain('{customlink "Go" "Hall"}');
+  expect(findWidgetReferences('link', model, false)).toHaveLength(1);
+  model.documents.update(liveUri, (crossFile ? '' : setup) + live.replace('{link "Go" "Hall"}', '[[Go->Hall]]'));
+  expect(() => computeRename(uri, widget.nameRange.start, 'customlink', model)).toThrow(/bracket/i);
+});
+
 it('retains literal brackets in comments, raw code, labels and attributes (#405)', async () => {
   const text = metadata + ':: StoryVariables\n$x = 1\n:: W [widget]\n'
     + '{widget "link" @a @b}{@a}:{@b}{/widget}\n:: Start\n'
