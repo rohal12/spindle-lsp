@@ -102,6 +102,7 @@ export class WidgetRegistry {
   recordInvocations(uri: string, passages: readonly PassageMarkup[]): void {
     const names = new Set<string>();
     for (const passage of passages) {
+      if (passage.bracketLinks.length > 0) names.add('link');
       for (const macro of passage.invocations) {
         names.add(macro.name.toLowerCase());
       }

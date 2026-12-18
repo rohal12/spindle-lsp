@@ -223,7 +223,15 @@ export function computeRename(
       }
       // Rename invocations
       const invocationRefs = findWidgetReferences(symbol.name, workspace, false);
+      // Brackets dispatch to the fixed name `link`. There is no widget name
+      // to edit, so changing dispatch would silently leave these calls behind.
+      const implicit = invocationRefs.find(ref => ref.implicit);
+      if (implicit && newName.toLowerCase() !== symbol.name.toLowerCase()) {
+        throw new RenameError('Cannot rename a link widget while bracket links implicitly invoke it. Replace those bracket links with explicit widget calls first.')
+          .at(implicit.uri, implicit.range);
+      }
       for (const ref of invocationRefs) {
+        if (ref.implicit) continue;
         addEdit(ref.uri, ref.range, newName);
       }
 

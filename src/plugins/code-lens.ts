@@ -53,16 +53,18 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     .filter(w => w.uri === uri)
     .map(w => [w.range.start.line, w.name] as const));
   const widgetCounts = new Map<string, number>();
+  let bracketLinkCount = 0;
   const passageCounts = new Map<string, number>();
   for (const docUri of workspace.documents.getUris()) {
     const doc = workspace.markup.get(docUri);
     if (!doc) continue;
+    for (const passage of doc.passages) bracketLinkCount += passage.bracketLinks.length;
     for (const ref of documentPassageRefs(doc)) {
       passageCounts.set(ref.name, (passageCounts.get(ref.name) ?? 0) + 1);
     }
   }
   for (const name of widgetLines.values()) {
-    if (!workspace.getEffectiveMacro(name)) widgetCounts.set(name.toLowerCase(), 0);
+    if (!workspace.getEffectiveMacro(name)) widgetCounts.set(name.toLowerCase(), name.toLowerCase() === 'link' ? bracketLinkCount : 0);
   }
   // Aggregate once for all widget lenses, using the tooling's invocation attribution.
   if (widgetCounts.size > 0) {

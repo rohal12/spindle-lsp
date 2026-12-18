@@ -13,6 +13,8 @@ import { parsePassageHeader } from '../core/parsing/passage-parser.js';
 export interface ReferenceLocation {
   uri: string;
   range: Range;
+  /** A runtime call with no editable widget name, such as a bracket link. */
+  implicit?: true;
 }
 
 /**
@@ -217,10 +219,15 @@ export function findWidgetReferences(
 
   const calls = workspace.documents.getUris().flatMap(uri => {
     const doc = workspace.markup.get(uri);
-    return doc ? documentMacroHeads(doc)
+    if (!doc) return [];
+    const explicit = documentMacroHeads(doc)
       .filter(head => head.invocation && head.name.toLowerCase() === lowerName
         && (!head.closing || (isBlock && includeClosingTags)))
-      .map(head => ({ uri, range: head.range })) : [];
+      .map(head => ({ uri, range: head.range }));
+    if (lowerName !== 'link') return explicit;
+    return explicit.concat(doc.passages.flatMap(passage => passage.bracketLinks.map(token => ({
+      uri, range: passage.range(token.start, token.end), implicit: true as const,
+    }))));
   });
 
   return locations.concat(calls);

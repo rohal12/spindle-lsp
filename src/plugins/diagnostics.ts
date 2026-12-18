@@ -283,6 +283,7 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   const invoked = new Set<string>();
   for (const passage of passages) {
     if (!passage.isMarkup) continue;
+    if (passage.bracketLinks.length > 0) invoked.add('link');
     for (const token of passage.invocations) {
       invoked.add(token.name.toLowerCase());
     }

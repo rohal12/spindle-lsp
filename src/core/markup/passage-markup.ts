@@ -13,6 +13,7 @@ import {
   type DeclarationError,
   type MarkupError,
   type MacroToken,
+  type LinkToken,
   type PairedNode,
   type PairingError,
   type Piece,
@@ -54,6 +55,7 @@ export class PassageMarkup {
   private cachedPairing?: { nodes: PairedNode[]; errors: PairingError[] };
   private cachedPieces?: Piece[];
   private cachedInvocations?: MacroToken[];
+  private cachedBracketLinks?: LinkToken[];
   private cachedDeclarations?: { declarations: Declaration[]; errors: DeclarationError[] };
 
   constructor(
@@ -142,6 +144,11 @@ export class PassageMarkup {
   /** What the markup runs and names, and where (see `passagePieces`). */
   get pieces(): Piece[] {
     return (this.cachedPieces ??= this.isMarkup ? passagePieces(this.content, this.doc.context.macros) : []);
+  }
+
+  /** Implicit `{link}` calls. Text-mode labels and attributes keep brackets literal. */
+  get bracketLinks(): readonly LinkToken[] {
+    return (this.cachedBracketLinks ??= this.tokens.filter((token): token is LinkToken => token.type === 'link'));
   }
 
   /** Contextual calls, excluding parent-owned clauses and widget registration heads. */
