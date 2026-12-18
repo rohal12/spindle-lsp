@@ -140,6 +140,19 @@ it.each(['cli', 'mcp'])('loads ordered project context for a nested subset throu
   expect(readFileSync(join(directory, 'z.twee'), 'utf8')).toBe(excluded);
 });
 
+it.each(['cli', 'mcp'])('formats a deeply nested file with the ancestor config through %s (#407)', async entrypoint => {
+  const nested = join(...Array(12).fill('chapter'));
+  mkdirSync(join(directory, nested), { recursive: true });
+  writeFileSync(join(directory, 'spindle.config.json'), '{"macros":{"if":{"container":false}}}');
+  const selector = join(nested, 'story.tw');
+  const story = join(directory, selector);
+  const source = ':: Start\n{if}\n{if}\ntail\n';
+  writeFileSync(story, source.replace('tail\n', 'tail   \n'));
+
+  await formatBatch(entrypoint, selector);
+  expect(readFileSync(story, 'utf8')).toBe(source);
+});
+
 it('preserves the public runtime result for the two-file override (#354)', async () => {
   writeFileSync(join(directory, 'macros.tw'), `:: Macros [script]\n${inline}\n`);
   writeFileSync(join(directory, 'story.tw'), metadata + ':: Start\n{if}\n{if}\n{if}\ntail\n');

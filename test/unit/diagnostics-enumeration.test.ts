@@ -175,6 +175,23 @@ it.each([64, 128])('shares registry enumeration across %i constrained calls (#26
   expect(enumerate).not.toHaveBeenCalled();
 });
 
+it.each([128, 256, 512])('reuses %i discovered parent memberships across repeated standalone calls (#408)', count => {
+  workspace = new WorkspaceModel();
+  workspace.macros.loadConfig({ branch: { container: false } });
+  const script = 'Story.defineMacro({name:"demo",block:true,subMacros:['
+    + Array(count).fill('"branch"').join(',') + '],render(){return null;}});';
+  const story = ':: StoryVariables\n:: Start\n' + '{branch}\n'.repeat(count);
+  workspace.initialize(new Map([[uri, story], ['file:///macros.js', script]]));
+
+  const lookup = vi.spyOn(workspace.macros, 'getMacro');
+  expect(computeDiagnostics(uri, workspace)).toEqual([]);
+  const parentLists = lookup.mock.results.flatMap(({ value }) =>
+    value?.name === 'branch' ? [value.parents] : []);
+  expect(parentLists.length).toBeGreaterThanOrEqual(count);
+  expect(parentLists[0]).toEqual(Array(count).fill('demo'));
+  expect(new Set(parentLists).size).toBe(1);
+});
+
 it('refreshes parent ownership after discovered definitions and config change (#264)', () => {
   workspace = new WorkspaceModel();
   workspace.initialize(new Map([[uri, ':: StoryVariables\n:: Start\n{child}\n']]));

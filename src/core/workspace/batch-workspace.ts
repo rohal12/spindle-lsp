@@ -9,8 +9,7 @@ export async function createBatchWorkspace(
   projectConfig?: SpindleProjectConfig,
 ): Promise<WorkspaceModel> {
   const commonDir = commonDirectory(files);
-  const configRoot = findConfigRoot(commonDir);
-  const config = projectConfig ?? loadConfigFromDisk(configRoot);
+  const config = projectConfig ?? loadConfigFromDisk(findConfigRoot(commonDir));
   // An ancestor config must not bypass a nearer project Spindle installation.
   const workspace = new WorkspaceModel({ workspaceRoot: commonDir });
   try {

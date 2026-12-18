@@ -329,10 +329,12 @@ describe('SP100 quick fix targets the project config', () => {
     }
   });
 
-  it('finds the nearest config above the document when no workspace root is known', () => {
+  it('finds the nearest config above a deeply nested document when no workspace root is known (#407)', () => {
     writeFileSync(join(dir, 'spindle.config.yaml'), 'macros:\n  foo: {}\n');
-    mkdirSync(join(dir, 'src', 'chapters'), { recursive: true });
-    const action = sp100Action('nosuch', { root: undefined, docPath: join(dir, 'src', 'chapters', 'one.tw') });
+    const nested = join(dir, ...Array(12).fill('chapter'));
+    mkdirSync(nested, { recursive: true });
+    const action = sp100Action('nosuch', { root: undefined, docPath: join(nested, 'one.tw') });
+    expect(action!.createFile).toBeUndefined();
     expect(action!.edits[0].uri).toBe(pathToFileURL(join(dir, 'spindle.config.yaml')).toString());
   });
 

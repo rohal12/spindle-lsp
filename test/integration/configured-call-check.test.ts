@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -62,6 +62,29 @@ it('accepts parent-owned clauses with configured same-named macros in CLI and MC
   expect(cli.status).toBe(0);
   expect(JSON.parse(cli.stdout)).toEqual({ files: [] });
   expect(await checkProject('story.tw', undefined, dir)).toEqual({ results: [] });
+});
+
+it('uses the nearest config for a deeply nested selection in CLI and MCP (#407)', async () => {
+  const dir = project({ custom: { parameters: ['text'] } });
+  const nearest = join(dir, 'chapters');
+  const nested = join(nearest, ...Array(12).fill('section'));
+  mkdirSync(nested, { recursive: true });
+  const config = join(nearest, 'spindle.config.json');
+  writeFileSync(config, JSON.stringify({ macros: { custom: { parameters: ['number'] } } }));
+  writeFileSync(join(nearest, 'macros.js'), 'Story.defineMacro({name:"custom",render(){return null;}});');
+  const file = join(nested, 'story.tw');
+  writeFileSync(file, ':: StoryVariables\n:: Start\n{custom "wrong"}');
+
+  const error = { code: 'SP109', message: '{custom}: Argument is not a number', severity: 'error' };
+  const args = [build.executable, 'check', file, '--format', 'json'];
+  const options = { cwd: dir, encoding: 'utf8' } as const;
+  const explicit = spawnSync(process.execPath, [...args, '--config', config], options);
+  const automatic = spawnSync(process.execPath, args, options);
+  expect(explicit.status).toBe(1);
+  expect(JSON.parse(explicit.stdout).files).toMatchObject([{ diagnostics: [error] }]);
+  expect(automatic.status).toBe(explicit.status);
+  expect(JSON.parse(automatic.stdout)).toEqual(JSON.parse(explicit.stdout));
+  expect((await checkProject(file, undefined, dir)).results).toMatchObject([error]);
 });
 
 it.each([
