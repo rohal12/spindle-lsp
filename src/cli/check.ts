@@ -158,7 +158,7 @@ export async function runCheck(args: string[]): Promise<number> {
   // Analyze the complete story, while reporting only the selected files below.
   let workspace;
   try {
-    workspace = await createBatchWorkspace(uniqueFiles, fileContents, cwd, explicitConfig);
+    workspace = await createBatchWorkspace(uniqueFiles, fileContents, explicitConfig, cwd);
   } catch (error) {
     console.error(escapeTerminalText(error instanceof Error ? error.message : String(error)));
     return 1;

@@ -72,7 +72,7 @@ export async function checkProject(
   if (files.length === 0) return { results: [] };
 
   const fileContents = readFiles(files);
-  const workspace = await createBatchWorkspace(files, fileContents, cwd);
+  const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd);
 
   try {
     if (!workspace.isSpindleProject()) {

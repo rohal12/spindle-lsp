@@ -7,12 +7,12 @@ import { addProjectSources, commonDirectory, findProjectRoot, isWithin } from '.
 export async function createBatchWorkspace(
   files: string[],
   contents: Map<string, string>,
-  cwd: string,
   projectConfig?: SpindleProjectConfig,
+  cwd?: string,
 ): Promise<WorkspaceModel> {
   const commonDir = commonDirectory(files);
   const roots = new Set([...new Set(files.map(file => dirname(file)))].map(dir =>
-    findProjectRoot(dir, isWithin(dir, cwd) ? cwd : commonDir),
+    findProjectRoot(dir, cwd && isWithin(dir, cwd) ? cwd : commonDir),
   ));
   if (roots.size > 1) {
     throw new Error(`Selection spans multiple story projects. Select files from one project at a time: ${[...roots].sort().join(', ')}`);

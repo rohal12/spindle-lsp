@@ -57,7 +57,7 @@ export async function buildProjectFormatContext(
   cwd = process.cwd(),
 ): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean }> {
   // The selector limits writes, while sibling stories still define effective roles.
-  const workspace = await createBatchWorkspace(files, contents, cwd);
+  const workspace = await createBatchWorkspace(files, contents, undefined, cwd);
   try {
     return {
       format: { name: workspace.storyFormat, isSpindle: workspace.isSpindleProject() },
