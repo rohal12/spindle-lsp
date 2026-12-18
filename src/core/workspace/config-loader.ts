@@ -107,13 +107,12 @@ export function findConfigFile(workspaceRoot: string): string | null {
 /** Find a project's config above the directory its matched files share. */
 export function findConfigRoot(directory: string): string {
   let search = directory;
-  for (let i = 0; i < 10; i++) {
+  while (true) {
     if (findConfigFile(search)) return search;
     const parent = resolve(search, '..');
-    if (parent === search) break;
+    if (parent === search) return directory;
     search = parent;
   }
-  return directory;
 }
 
 /**

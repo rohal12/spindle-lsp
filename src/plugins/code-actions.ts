@@ -8,7 +8,7 @@ import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js'
 import { DiagnosticCode, type SpindleDiagnostic } from '../core/diagnostic-codes.js';
 import { computeDiagnostics } from './diagnostics.js';
 import { isDeepStrictEqual } from 'node:util';
-import { findConfigFile } from '../core/workspace/config-loader.js';
+import { findConfigFile, findConfigRoot } from '../core/workspace/config-loader.js';
 import { readRegularFile } from '../core/workspace/regular-files.js';
 import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
 import { isMacroSource } from '../core/workspace/macro-sources.js';
@@ -254,15 +254,7 @@ function resolveConfigRoot(uri: string, workspaceRoot: string | undefined): stri
   }
   if (!uri.startsWith('file:')) return null;
 
-  const docDir = dirname(fileURLToPath(uri));
-  let search = docDir;
-  for (let i = 0; i < 10; i++) {
-    if (findConfigFile(search)) return search;
-    const parent = dirname(search);
-    if (parent === search) break;
-    search = parent;
-  }
-  return docDir;
+  return findConfigRoot(dirname(fileURLToPath(uri)));
 }
 
 /** Key path of the `macros` mapping, honouring the legacy `spindle-0` wrapper (see config-loader). */

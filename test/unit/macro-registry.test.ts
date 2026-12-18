@@ -239,4 +239,24 @@ describe('discovered companion aggregation (#393)', () => {
     registry.setDiscoveredMacros([]);
     expect(registry.getMacro('branch')).toBeUndefined();
   });
+
+  it('refreshes merged parent metadata after config and discovery changes (#408)', () => {
+    const registry = new MacroRegistry();
+    const parents = ['configured'];
+    registry.loadConfig({ branch: { container: true, parents } });
+    registry.setDiscoveredMacros(discoverMacros('Story.defineMacro({name:"first",subMacros:["branch"]});'));
+    const original = registry.getMacro('BRANCH');
+    expect(original).toMatchObject({ block: true, parents: ['configured', 'first'] });
+
+    parents[0] = 'other';
+    registry.loadConfig({ branch: { container: false, parents } });
+    expect(registry.getMacro('branch')).toMatchObject({ block: false, parents: ['other', 'first'] });
+    registry.setDiscoveredMacros(discoverMacros('Story.defineMacro({name:"second",subMacros:["branch"]});'));
+    expect(registry.getMacro('branch')?.parents).toEqual(['other', 'second']);
+    expect(original?.parents).toEqual(['configured', 'first']);
+    registry.loadConfig({});
+    expect(registry.getMacro('branch')?.parents).toEqual(['second']);
+    registry.setDiscoveredMacros([]);
+    expect(registry.getMacro('branch')).toBeUndefined();
+  });
 });

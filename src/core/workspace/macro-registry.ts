@@ -69,6 +69,9 @@ export class MacroRegistry {
   /** Companion names exposed to editor features, independently of implementations. */
   private discoveredCompanions = new Map<string, { name: string; parents: string[] }>();
 
+  /** Combined parent lists for companion names without a discovered implementation. */
+  private mergedCompanionParents = new Map<string, string[]>();
+
   /** Called after the set of macros or their metadata changed. */
   onChange: (() => void) | undefined;
 
@@ -82,6 +85,7 @@ export class MacroRegistry {
    */
   loadBuiltins(): void {
     this.schemas = new WeakMap();
+    this.mergedCompanionParents.clear();
     for (const m of builtinMacros) {
       this.metadataCompanions.delete(m.name.toLowerCase());
       this.macros.set(m.name.toLowerCase(), {
@@ -104,6 +108,7 @@ export class MacroRegistry {
    */
   loadSupplements(supplements: Record<string, SupplementEntry>): void {
     this.schemas = new WeakMap();
+    this.mergedCompanionParents.clear();
     this.mergeEntries(supplements, true);
     this.onChange?.();
   }
@@ -119,6 +124,7 @@ export class MacroRegistry {
   loadConfig(config: Record<string, SupplementEntry>): void {
     this.schemas = new WeakMap();
     config = normalizeMacroEntries(config);
+    this.mergedCompanionParents.clear();
     for (const [key, previous] of this.configSnapshot) {
       if (previous) {
         this.macros.set(key, previous);
@@ -153,6 +159,7 @@ export class MacroRegistry {
   setDiscoveredMacros(macros: readonly DiscoveredMacroEntry[]): void {
     this.discovered.clear();
     this.discoveredCompanions.clear();
+    this.mergedCompanionParents.clear();
 
     for (const m of macros) {
       this.discovered.set(m.name.toLowerCase(), {
@@ -189,6 +196,7 @@ export class MacroRegistry {
   addMacro(info: Partial<MacroInfo> & { name: string }): void {
     this.schemas = new WeakMap();
     const key = info.name.toLowerCase();
+    this.mergedCompanionParents.delete(key);
     this.metadataCompanions.delete(key);
     const existing = this.macros.get(key);
     this.macros.set(key, {
@@ -337,16 +345,20 @@ export class MacroRegistry {
     const base = this.macros.get(key);
     const found = this.discovered.get(key);
     const companion = this.discoveredCompanions.get(key);
-    const parents = companion?.parents;
     if (!found) {
-      if (!parents) return base;
+      if (!companion) return base;
+      let parents = this.mergedCompanionParents.get(key);
+      if (!parents) {
+        parents = [...(base?.parents ?? []), ...companion.parents];
+        this.mergedCompanionParents.set(key, parents);
+      }
       return {
-        name: companion!.name,
+        name: companion.name,
         block: false,
         subMacros: [],
         source: 'user',
         ...base,
-        parents: [...(base?.parents ?? []), ...parents],
+        parents,
       };
     }
 
@@ -361,7 +373,7 @@ export class MacroRegistry {
       description: found.description,
       // A definition replaces the macro it names, parameters included
       parameterDefs: found.parameterDefs,
-      parents,
+      parents: companion?.parents,
     };
 
     const config = this.configEntries.get(key);
