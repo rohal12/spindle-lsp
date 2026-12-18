@@ -12,6 +12,7 @@ import { getCompletions } from '../../src/plugins/completions.js';
 import { getHoverInfo } from '../../src/plugins/hover.js';
 import { getSignatureHelp } from '../../src/plugins/signature.js';
 import { computeInlayHints } from '../../src/plugins/inlay-hints.js';
+import { computeCodeLenses } from '../../src/plugins/code-lens.js';
 
 const uri = 'file:///story.tw';
 const metadata = ':: StoryTitle\nExample\n:: StoryData\n'
@@ -192,4 +193,112 @@ it.each(['listbox', 'cycle'])('uses runtime ownership for unfinished %s option s
     model.documents.close('file:///control.tw');
     if (!invocation) expect(help(), body).toBeNull();
   }
+});
+
+it.each(['[[Hall]]', '[[Go->Hall]]', '[[Hall<-Go]]', '[[Go|Hall]]', '[[.choice Go->Hall]]'])(
+  'counts %s as an implicit link widget call and refuses a partial rename (#405)', async bracket => {
+    const text = metadata + ':: StoryVariables\n:: W [widget]\n'
+      + '{widget "LiNk" @a @b}OVERRIDE:{@a}:{@b}{/widget}\n:: Start\n' + bracket + '\n:: Hall\nRoom';
+    const model = workspace(text);
+    const widget = model.widgets.getWidget('link')!;
+    const doc = TextDocument.create(uri, 'twee', 1, text);
+    expect(findWidgetReferences('link', model, false)).toEqual([{
+      uri, range: { start: doc.positionAt(text.indexOf(bracket)), end: doc.positionAt(text.indexOf(bracket) + bracket.length) },
+      implicit: true,
+    }]);
+    expect(findReferences(uri, widget.nameRange.start, model, true)).toHaveLength(2);
+    expect(model.widgets.isInvoked('link')).toBe(true);
+    expect(computeDiagnostics(uri, model).filter(d => d.code === 'SP303')).toEqual([]);
+    expect(computeCodeLenses(uri, model).find(lens => lens.range.start.line === widget.range.start.line)?.command.title).toBe('1 usage');
+    expect(() => computeRename(uri, widget.nameRange.start, 'customlink', model)).toThrow(/bracket/i);
+    // A case-only rename keeps the implicit dispatch and edits only the declaration.
+    const edits = computeRename(uri, widget.nameRange.start, 'link', model).get(uri)!;
+    expect(edits).toHaveLength(1);
+    const changed = TextDocument.applyEdits(doc, edits);
+    for (const source of [text, changed]) {
+      const session = await play(source);
+      try {
+        const observation = await session.observe();
+        expect(observation.errors).toEqual([]);
+        expect(observation.text).toBe(`OVERRIDE:${bracket === '[[Hall]]' ? 'Hall' : 'Go'}:Hall`);
+        expect(observation.actions).toEqual([]);
+      } finally { await session.close(); }
+    }
+  },
+);
+
+it('counts mixed calls across documents, rejects rename from either origin, and invalidates on changes (#405)', () => {
+  const text = metadata + ':: StoryVariables\n:: W [widget]\n'
+    + '{widget "link" @a @b}{@a}:{@b}{/widget}\n:: Start\n{link "Go" "Hall"}\n:: Hall\nRoom';
+  const model = workspace(text);
+  const widget = model.widgets.getWidget('link')!;
+  const extra = 'file:///other.tw';
+  model.documents.open(extra, ':: Other\r\n[[.choice Go->Hall]]');
+  expect(findWidgetReferences('link', model, false)).toHaveLength(2);
+  expect(findWidgetReferences('link', model, false).find(ref => ref.uri === extra)?.range).toEqual({
+    start: { line: 1, character: 0 }, end: { line: 1, character: 20 },
+  });
+  const call = TextDocument.create(uri, 'twee', 1, text).positionAt(text.indexOf('{link "Go"') + 2);
+  for (const position of [widget.nameRange.start, call]) {
+    expect(() => computeRename(uri, position, 'customlink', model)).toThrow(/bracket/i);
+  }
+  const edits = computeRename(uri, call, 'LINK', model).get(uri)!;
+  expect(edits).toHaveLength(2);
+  model.documents.update(extra, ':: Other\nNo links');
+  expect(findWidgetReferences('link', model, false)).toHaveLength(1);
+  expect(computeRename(uri, call, 'customlink', model).get(uri)).toHaveLength(2);
+  model.documents.update(uri, text.replace('{link "Go" "Hall"}', 'No links'));
+  expect(model.widgets.isInvoked('link')).toBe(false);
+  expect(computeDiagnostics(uri, model).filter(d => d.code === 'SP303')).toHaveLength(1);
+});
+
+it('retains literal brackets in comments, raw code, labels and attributes (#405)', async () => {
+  const text = metadata + ':: StoryVariables\n$x = 1\n:: W [widget]\n'
+    + '{widget "link" @a @b}{@a}:{@b}{/widget}\n:: Start\n'
+    + '<!-- [[Hall]] -->\n{do}const x = "[[Hall]]";{/do}\n'
+    + '{button "[[Hall]]"}body{/button}\n<span title="[[Hall]]">body</span>\n'
+    + '{button "{$x} [[Go->Hall]]"}body{/button}\n<span title="{$x} [[Go->Hall]]">body</span>\n'
+    + '[[Real->Hall]]\n:: Hall\nRoom';
+  const model = workspace(text);
+  const doc = TextDocument.create(uri, 'twee', 1, text);
+  expect(findWidgetReferences('link', model, false).map(ref => doc.getText(ref.range))).toEqual(['[[Real->Hall]]']);
+  const widget = model.widgets.getWidget('link')!;
+  expect(computeCodeLenses(uri, model).find(lens => lens.range.start.line === widget.range.start.line)?.command.title).toBe('1 usage');
+  expect(() => computeRename(uri, widget.nameRange.start, 'customlink', model)).toThrow(/bracket/i);
+  const literalOnly = text.replace('[[Real->Hall]]', '');
+  model.documents.update(uri, literalOnly);
+  expect(findWidgetReferences('link', model, false)).toEqual([]);
+  const edits = computeRename(uri, widget.nameRange.start, 'customlink', model).get(uri)!;
+  expect(edits).toHaveLength(1);
+  const changed = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, literalOnly), edits);
+  for (const source of [literalOnly, changed]) {
+    const session = await play(source);
+    try {
+      const observation = await session.observe();
+      expect(observation.errors).toEqual([]);
+      expect(observation.actions.map(action => action.label)).toEqual(['[[Hall]]', '1 [[Go->Hall]]']);
+    } finally { await session.close(); }
+  }
+});
+
+it('retains builtin bracket navigation without a link widget (#405)', async () => {
+  const text = metadata + ':: StoryVariables\n:: Start\n[[Go->Hall]]\n:: Hall\nRoom';
+  const model = workspace(text);
+  expect(findWidgetReferences('link', model, false)).toEqual([]);
+  const session = await play(text);
+  try {
+    const observation = await session.observe();
+    expect(observation.errors).toEqual([]);
+    expect(observation.text).toBe('Go');
+    expect(observation.actions).toEqual([expect.objectContaining({ type: 'link', target: 'Hall' })]);
+  } finally { await session.close(); }
+});
+
+it('rejects a rename onto link that would capture existing bracket calls (#405)', () => {
+  const text = metadata + ':: StoryVariables\n:: W [widget]\n'
+    + '{widget "caption" @a @b}{@a}:{@b}{/widget}\n:: Start\n[[Hall]]\n:: Hall\nRoom';
+  const model = workspace(text);
+  // Configuring link's signature must retain the existing macro-name collision guard.
+  model.macros.loadConfig({ link: { parameters: [] } });
+  expect(() => computeRename(uri, model.widgets.getWidget('caption')!.nameRange.start, 'link', model)).toThrow();
 });
