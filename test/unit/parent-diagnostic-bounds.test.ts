@@ -62,3 +62,15 @@ it('refreshes the lookup and summary after configured parents change (#366)', ()
   model.documents.update(uri, ':: Start\n{nobr}{restricted}{/nobr}');
   expect(computeDiagnostics(uri, model).filter(d => d.code === 'SP107')).toEqual([]);
 });
+
+it.each([
+  ['else', '{if true}first{else}second{/if}'],
+  ['next', '{timed 1s}first{next}second{/timed}'],
+])('checks standalone discovered {%s} while pairing retains builtin branches (#413)', (name, paired) => {
+  const model = workspace(['section'], `{${name}}\n${paired}`, name);
+  model.documents.open('file:///macros.js', `Story.defineMacro({name:"${name}", render(){return "standalone";}});`);
+  const diagnostics = computeDiagnostics(uri, model).filter(d => d.code === 'SP107');
+  expect(diagnostics).toMatchObject([{
+    message: `Invalid: {${name}} can only be inside {section}`, range: { start: { line: 3, character: 0 } },
+  }]);
+});

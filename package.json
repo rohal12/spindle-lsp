@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "duplication": "node scripts/duplication.ts jscpd && node scripts/duplication.ts cpd && node scripts/duplication.ts fallow",
     "smoke:pack": "node scripts/smoke-pack.ts",
+    "prepublishOnly": "npm run smoke:pack",
     "lint": "tsc --noEmit && npm test"
   },
   "dependencies": {

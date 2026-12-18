@@ -72,7 +72,7 @@ export async function checkProject(
   if (files.length === 0) return { results: [] };
 
   const fileContents = readFiles(files);
-  const workspace = await createBatchWorkspace(files, fileContents);
+  const workspace = await createBatchWorkspace(files, fileContents, cwd);
 
   try {
     if (!workspace.isSpindleProject()) {
@@ -174,10 +174,10 @@ async function visitFormattedFiles(
   cwd: string,
   visit: (filePath: string, text: string, formatted: string) => void,
 ): Promise<{ skipped?: string; warning?: string }> {
-  const files = await resolveFiles(pattern, cwd);
+  const files = await resolveFiles(pattern, cwd, true);
   if (files.length === 0) return {};
   const contents = readFiles(files);
-  const { format, target, isBlock } = await buildProjectFormatContext(files, contents);
+  const { format, target, isBlock } = await buildProjectFormatContext(files, contents, cwd);
   if (!format.isSpindle) return { skipped: skippedFormatNote(format) };
   const warning = target.supported ? undefined : unsupportedVersionMessage(target);
 

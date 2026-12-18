@@ -57,6 +57,16 @@ async function start(call: Call, story: string): Promise<{ id: string; observati
 }
 
 describe('spindle_play_* tools over MCP', () => {
+  it('returns each concurrent set-and-read result before the next write (#420)', async () => {
+    const { call } = await connect();
+    const { id } = await start(call, fixture);
+    const results = await Promise.all([11, 22].map(hp =>
+      call('spindle_play_vars', { session: id, set: { hp }, get: ['hp'] }),
+    ));
+    expect(results.map(result => result.structuredContent)).toEqual([{ hp: 11 }, { hp: 22 }]);
+    expect((await call('spindle_play_vars', { session: id, get: ['hp'] })).structuredContent).toEqual({ hp: 22 });
+  });
+
   it('refuses host-file access by default, even if a tool caller claims trust (#122)', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'spindle-play-untrusted-'));
     const sentinel = join(directory, 'sentinel');

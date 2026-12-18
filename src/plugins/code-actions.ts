@@ -661,9 +661,10 @@ export const codeActionsPlugin: SpindlePlugin = {
           command: { title: a.title, command: APPLY_CODE_ACTION, arguments: [params.textDocument.uri, a.diagnostics![0], a.title] },
         } : { edit: a.createFile
           ? {
-            // Resource operations are only expressible via documentChanges
+            // Fail the create if the config appeared after this action was
+            // computed, before inserting a new YAML root into the existing file.
             documentChanges: [
-              { kind: 'create' as const, uri: a.createFile, options: { ignoreIfExists: true } },
+              { kind: 'create' as const, uri: a.createFile },
               ...a.edits.map(e => ({
                 textDocument: { uri: e.uri, version: null },
                 edits: [{ range: e.range, newText: e.newText }],

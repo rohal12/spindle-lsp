@@ -66,7 +66,7 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
     'spindle_play_observe',
     'Show the current passage, context, dialogs, available actions and errors of a play session.',
     { session: sessionId },
-    args => guarded(async () => observationResult(await sessions.get(args.session).observe())),
+    args => guarded(async () => observationResult(await sessions.run(args.session, session => session.observe()))),
   );
 
   server.tool(
@@ -79,7 +79,7 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
     },
     args =>
       guarded(async () =>
-        observationResult(await sessions.get(args.session).step(args.action, args.value)),
+        observationResult(await sessions.run(args.session, session => session.step(args.action, args.value))),
       ),
   );
 
@@ -88,7 +88,7 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
     'Jump to a passage in a play session.',
     { session: sessionId, passage: z.string().describe('Passage name') },
     args =>
-      guarded(async () => observationResult(await sessions.get(args.session).goto(args.passage))),
+      guarded(async () => observationResult(await sessions.run(args.session, session => session.goto(args.passage)))),
   );
 
   server.tool(
@@ -103,12 +103,11 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
       set: z.record(z.string(), z.unknown()).optional().describe('Variables to set first'),
     },
     args =>
-      guarded(async () => {
-        const session = sessions.get(args.session);
+      guarded(() => sessions.run(args.session, async session => {
         if (args.set) await session.set(args.set);
         const vars = toJsonSafe(await session.get(args.get));
         return result(JSON.stringify(vars, null, 2), vars);
-      }),
+      })),
   );
 
   server.tool(

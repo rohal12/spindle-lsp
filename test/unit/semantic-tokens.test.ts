@@ -56,6 +56,15 @@ describe('computeSemanticTokensAbsolute', () => {
     expect(nsTokens.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('highlights the delimiter after BOMs in concatenated CRLF sources (#418)', () => {
+    const ws = createWorkspace({ name: 'test.tw', content: ':: First\r\ntext\r\n\ufeff\ufeff:: Start\r\ntext\r\n' });
+    expect(computeSemanticTokensAbsolute('file:///test.tw', ws).filter(token => token.line === 2)).toMatchObject([
+      { startChar: 2, length: 2, tokenType: typeIdx('namespace'), tokenModifiers: 0 },
+      { startChar: 5, length: 5, tokenType: typeIdx('namespace'), tokenModifiers: modBit('declaration') },
+    ]);
+    ws.dispose();
+  });
+
   it('covers escaped brackets and braces in the passage name token', () => {
     const ws = createWorkspace({
       name: 'test.tw',

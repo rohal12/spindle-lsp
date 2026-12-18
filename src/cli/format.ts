@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { parseArgs as parseNodeArgs } from 'node:util';
 import { resolveInputs, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
 
 import { buildProjectFormatContext, formatDocument } from '../plugins/format.js';
@@ -19,39 +20,23 @@ interface FormatOptions {
 }
 
 function parseArgs(args: string[]): FormatOptions {
-  const options: FormatOptions = {
-    check: false,
-    maxLineLength: null,
-    patterns: [],
-  };
-
-  let i = 0;
-  while (i < args.length) {
-    const arg = args[i];
-    if (arg === '--check') {
-      options.check = true;
-      i++;
-    } else if (arg === '--max-line-length' && i + 1 < args.length) {
-      const n = parseInt(args[i + 1], 10);
-      if (!isNaN(n) && n > 0) options.maxLineLength = n;
-      i += 2;
-    } else if (arg.startsWith('--max-line-length=')) {
-      const n = parseInt(arg.slice('--max-line-length='.length), 10);
-      if (!isNaN(n) && n > 0) options.maxLineLength = n;
-      i++;
-    } else if (!arg.startsWith('--')) {
-      options.patterns.push(arg);
-      i++;
-    } else {
-      i++;
+  const { values, positionals, tokens } = parseNodeArgs({
+    args,
+    allowPositionals: true,
+    tokens: true,
+    options: { check: { type: 'boolean', default: false }, 'max-line-length': { type: 'string' } },
+  });
+  for (const token of tokens) {
+    if (token.kind !== 'option' || token.name !== 'max-line-length') continue;
+    if (!/^\d+$/.test(token.value ?? '') || !Number.isSafeInteger(Number(token.value)) || Number(token.value) < 1) {
+      throw new Error('--max-line-length requires a positive integer');
     }
   }
-
-  if (options.patterns.length === 0) {
-    options.patterns = ['**/*.{tw,twee}'];
-  }
-
-  return options;
+  return {
+    check: values.check,
+    maxLineLength: values['max-line-length'] === undefined ? null : Number(values['max-line-length']),
+    patterns: positionals.length > 0 ? positionals : ['**/*.{tw,twee}'],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -71,7 +56,7 @@ async function formatBatch(args: string[]): Promise<number> {
   const options = parseArgs(args);
   const cwd = process.cwd();
 
-  const uniqueFiles = await resolveInputs(options.patterns, cwd);
+  const uniqueFiles = await resolveInputs(options.patterns, cwd, true);
   const texts = readFileContents(uniqueFiles);
 
   if (uniqueFiles.length === 0) {
@@ -80,7 +65,7 @@ async function formatBatch(args: string[]): Promise<number> {
   }
 
   const contents = new Map([...texts].map(([path, text]) => [pathToFileURL(path).href, text]));
-  const { format: storyFormat, target, isBlock } = await buildProjectFormatContext(uniqueFiles, contents);
+  const { format: storyFormat, target, isBlock } = await buildProjectFormatContext(uniqueFiles, contents, cwd);
   // The project's effective StoryData authorizes formatting, even for a subset.
   if (!storyFormat.isSpindle) {
     console.error(escapeTerminalText(skippedFormatNote(storyFormat)));

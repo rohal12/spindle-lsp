@@ -9,13 +9,16 @@ import { readRegularFile } from './regular-files.js';
  * lie in excluded directories. Directory and glob discovery use the same
  * project exclusions as the LSP scan, and never traverse symbolic links.
  */
-export async function resolveFiles(pattern: string, cwd: string): Promise<string[]> {
+export async function resolveFiles(pattern: string, cwd: string, tweeOnly = false): Promise<string[]> {
   let input = pattern;
   let directory = cwd;
   const literal = resolve(cwd, pattern);
   try {
     const stat = statSync(literal);
-    if (stat.isFile()) return [literal];
+    if (stat.isFile()) {
+      if (tweeOnly && !isTweeFile(literal)) throw new Error(`Expected a .tw or .twee file: ${literal}`);
+      return [literal];
+    }
     if (stat.isDirectory()) {
       // Changing the scan root must not hide excluded ancestor segments.
       if (isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)) return [];
@@ -26,7 +29,12 @@ export async function resolveFiles(pattern: string, cwd: string): Promise<string
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
   }
-  return [...new Set(await findProjectFiles(directory, input))];
+  const files = await findProjectFiles(directory, input);
+  return [...new Set(tweeOnly ? files.filter(isTweeFile) : files)];
+}
+
+function isTweeFile(path: string): boolean {
+  return path.endsWith('.tw') || path.endsWith('.twee');
 }
 
 /** Read in compiler source order before analysis or writes; failures retain their path. */
@@ -35,8 +43,8 @@ export function readFileContents(files: readonly string[]): Map<string, string> 
 }
 
 /** Resolve overlapping CLI arguments once, using the same policy as MCP. */
-export async function resolveInputs(patterns: readonly string[], cwd: string): Promise<string[]> {
-  const files = await Promise.all(patterns.map(pattern => resolveFiles(pattern, cwd)));
+export async function resolveInputs(patterns: readonly string[], cwd: string, tweeOnly = false): Promise<string[]> {
+  const files = await Promise.all(patterns.map(pattern => resolveFiles(pattern, cwd, tweeOnly)));
   return [...new Set(files.flat())];
 }
 

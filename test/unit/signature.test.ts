@@ -430,7 +430,10 @@ describe('N-sig: active signature follows typed arguments; parameters are named'
     const body = '{textbox $name ';
     ws.initialize(new Map([[uri, `:: Start\n${body}`]]));
     ws.macros.loadConfig(configuredSchemas);
-    signaturePlugin.initialize!({ connection: { onSignatureHelp: (h: any) => { handler = h; } }, workspace: ws } as any);
+    signaturePlugin.initialize!({
+      connection: { onSignatureHelp: (h: any) => { handler = h; } },
+      workspace: ws, signatureLabelOffsetSupport: true,
+    } as any);
     const out = handler!({ textDocument: { uri }, position: { line: 1, character: body.length } });
     const sig = out.signatures[0];
     expect(sig.parameters.map((p: any) => sig.label.slice(p.label[0], p.label[1]))).toEqual(['variable', '[placeholder]']);

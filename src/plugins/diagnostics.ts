@@ -678,7 +678,10 @@ function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors:
   const direct = DIRECT_CHILD_MACROS.has(name) && !workspace.macros.hasDiscoveredMacro(name);
   if (!invocation && !direct) return [];
   const parents = workspace.getEffectiveMacro(name)?.parents;
-  if (!parents || parents.length === 0 || BRANCH_MACROS.has(name)) return [];
+  if (!parents || parents.length === 0) return [];
+  // Tooling reports placement for builtin branches. A discovered macro
+  // with the same name is a separate dispatch when pairing leaves it standalone.
+  if (BRANCH_MACROS.has(name) && !workspace.macros.hasDiscoveredMacro(name)) return [];
   // Tooling owns the sub-macros of discovered macros, also those of a
   // project's own listbox. Built-in value children and configured-only
   // constraints stay here.

@@ -217,7 +217,8 @@ export function getSignatureHelp(
 // ---------------------------------------------------------------------------
 
 /** Parameter labels as offsets into the signature label, so equal labels stay distinct. */
-function parameterInformation(sig: SignatureHelpResult['signatures'][number]): ParameterInformation[] {
+function parameterInformation(sig: SignatureHelpResult['signatures'][number], labelOffsets: boolean): ParameterInformation[] {
+  if (!labelOffsets) return sig.parameters;
   let from = sig.label.indexOf(' ') + 1;
   return sig.parameters.map(p => {
     const start = sig.label.indexOf(p.label, from);
@@ -246,7 +247,7 @@ export const signaturePlugin: SpindlePlugin = {
       const signatures: SignatureInformation[] = result.signatures.map(sig => ({
         label: sig.label,
         documentation: sig.documentation,
-        parameters: parameterInformation(sig),
+        parameters: parameterInformation(sig, ctx.signatureLabelOffsetSupport === true),
       }));
 
       return {

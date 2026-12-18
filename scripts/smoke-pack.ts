@@ -54,7 +54,8 @@ function run(command: string, args: string[], cwd: string, env = process.env): s
  */
 function pack(dir: string, into: string, foreign = false): string {
   mkdirSync(into);
-  const args = ['pack', '--pack-destination', into];
+  // A dry-run publish still needs a real local archive and isolated installation.
+  const args = ['pack', '--dry-run=false', '--pack-destination', into];
   if (foreign) args.push('--ignore-scripts');
   const env = foreign ? { ...process.env, HUSKY: '0' } : process.env;
   run('npm', args, dir, env);
@@ -134,7 +135,7 @@ try {
     manifest.overrides = { [SPINDLE]: `file:${spindle}` };
   }
   writeFileSync(join(project, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  run('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts'], project);
+  run('npm', ['install', '--dry-run=false', '--no-audit', '--no-fund', '--ignore-scripts'], project);
   copyFileSync(join(repo, 'test', 'fixtures', 'play', 'story.twee'), join(project, 'story.twee'));
 
   await playInstalled(project);

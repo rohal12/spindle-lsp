@@ -14,6 +14,7 @@ import { getHoverInfo } from '../../src/plugins/hover.js';
 import { getSignatureHelp } from '../../src/plugins/signature.js';
 import { computeInlayHints } from '../../src/plugins/inlay-hints.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
+import { getCompletions } from '../../src/plugins/completions.js';
 
 const models: WorkspaceModel[] = [];
 const directories: string[] = [];
@@ -87,6 +88,17 @@ it('retains macro-only behavior and rejects renaming a widget onto a macro name 
   expect(getHoverInfo('file:///story.tw', { line: 4, character: 2 }, model)?.contents).toContain('macro');
   expect(prepareRename('file:///story.tw', { line: 4, character: 2 }, model)).toBeNull();
   expect(() => computeRename('file:///story.tw', { line: 5, character: 2 }, 'print', model)).toThrow();
+});
+
+it('offers the registered widget once and keeps the builtin for an incomplete declaration (#412)', () => {
+  const uri = 'file:///story.tw';
+  const text = ':: Start\n{lin\n:: Widgets [widget]\n{widget "LiNk" @label @target}{@label}{/widget}';
+  const model = workspace(text);
+  const matching = () => getCompletions(uri, { line: 1, character: 4 }, undefined, model)
+    .filter(item => item.label.toLowerCase() === 'link');
+  expect(matching()).toMatchObject([{ label: 'LiNk', detail: '(widget) LiNk', documentation: 'Parameters: @label, @target' }]);
+  model.documents.update(uri, text.replace('{/widget}', ''));
+  expect(matching()).toMatchObject([{ label: 'link', detail: '(container macro) link' }]);
 });
 
 it('ignores an overridden macro schema when safely renaming a passage (#181)', () => {
