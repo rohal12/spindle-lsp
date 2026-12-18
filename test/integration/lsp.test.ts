@@ -1263,7 +1263,7 @@ describe('Integration: LSP server over stdio', () => {
     const name = 'a@chapter.tw';
     const dir = makeTempWorkspace({ [name]: ':: Disk\nOn disk.\n', 'story.tw': ':: Start\n[[Edited]]\n[[Disk]]\n' });
     const diskUri = uriFor(dir, name);
-    const editorUri = diskUri.replace('file://', 'file://localhost').replace('@', '%40');
+    const editorUri = diskUri.replace(/^file:\/\//, 'file://localhost').replaceAll('@', '%40');
     const session = await startLsp(dir);
     const symbols = async () => (await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' }))
       .filter(symbol => [diskUri, editorUri].includes(symbol.location.uri))
