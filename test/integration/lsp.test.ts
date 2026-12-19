@@ -1264,6 +1264,20 @@ describe('Integration: LSP server over stdio', () => {
     },
   );
 
+  it('loads stories when a linked workspace folder belongs to a marked project (#425)', async () => {
+    const dir = makeTempWorkspace({ 'package.json': '{}' });
+    const chapters = join(dir, 'chapters');
+    mkdirSync(chapters);
+    const alias = join(makeTempWorkspace(), 'chapters');
+    symlinkSync(chapters, alias, 'dir');
+    const story = ':: Start\n[[Lobby]]\n:: Lobby\nLocal\n';
+    writeFileSync(join(chapters, 'story.tw'), story);
+    const session = await startLsp(alias);
+    const uri = uriFor(alias, 'story.tw');
+    await didOpen(session, uri, story);
+    expect(await documentSymbolNames(session, uri)).toEqual(['Start', 'Lobby']);
+  });
+
   it('loads and reloads an inherited macro config and edits that same file (#429)', async () => {
     const configFile = 'spindle.config.yaml';
     const dir = makeTempWorkspace({ [configFile]: 'macros:\n  acme: {}\n' });
@@ -1337,6 +1351,17 @@ describe('Integration: LSP server over stdio', () => {
     await watchedFileChanged(session, diskUri, 2);
     expect(await symbols()).toEqual([['Edited', editorUri]]);
     expect(await definition(1)).toMatchObject({ uri: editorUri });
+
+    const nested = join(dir, 'nested');
+    mkdirSync(nested);
+    writeFileSync(join(nested, 'story.tw'), ':: Nested\nNested story.\n');
+    writeFileSync(join(nested, 'package.json'), '{}');
+    await watchedFileChanged(session, uriFor(nested, 'package.json'), 1);
+    unlinkSync(join(nested, 'package.json'));
+    await watchedFileChanged(session, uriFor(nested, 'package.json'), 3);
+    await session.waitForDiagnostics(uriFor(nested, 'story.tw'), () => true);
+    expect(await symbols()).toEqual([['Edited', editorUri]]);
+
     await didClose(session, editorUri);
     expect(await symbols()).toEqual([['DiskChanged', diskUri]]);
     writeFileSync(join(dir, name), ':: Watched\nChanged again.\n');

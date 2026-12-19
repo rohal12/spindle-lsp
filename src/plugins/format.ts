@@ -239,13 +239,14 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
 
     const original = text.slice(from, to);
     const result = await formatDocument(original, opts);
-    if (passage.header && passage.body) {
-      const bodyStart = doc.offsetAt({ line: passage.startLine + 1, character: 0 });
+    if (passage.header) {
       const formattedHeader = /^[^\r\n]*(?:\r\n|[\r\n])/.exec(result)?.[0] ?? '';
-      addEdit(from, text.slice(from, bodyStart), formattedHeader);
-      addBodyEdits(passage.startLine + 1, bodyStart, text.slice(bodyStart, to), result.slice(formattedHeader.length));
-    } else if (passage.header) {
-      addEdit(from, original, result);
+      addEdit(from, passage.header, splitLines(formattedHeader)[0]);
+      if (passage.body) {
+        const bodyLine = passage.startLine + 1;
+        const bodyStart = doc.offsetAt({ line: bodyLine, character: 0 });
+        addBodyEdits(bodyLine, bodyStart, text.slice(bodyStart, to), result.slice(formattedHeader.length));
+      }
     } else {
       addBodyEdits(passage.startLine, from, original, result);
     }

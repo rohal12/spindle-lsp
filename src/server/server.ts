@@ -52,6 +52,14 @@ function fsPathToUri(fsPath: string): string {
   return pathToFileURL(fsPath).toString();
 }
 
+function realPath(path: string): string | undefined {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Whether a URI names a project config file (matches the
  * `spindle.config.*` and `*twee-config.*` watcher globs).
@@ -79,6 +87,7 @@ export function startServer(args: string[]): void {
   let activePlugins: SpindlePlugin[] = [];
   let workspaceRoot: string | undefined;
   let projectRoot: string | undefined;
+  let realProjectRoot: string | undefined;
   let otherRoots: string[] = [];
   let watchRelativePaths = false;
   let startupWarning: string | undefined;
@@ -97,7 +106,7 @@ export function startServer(args: string[]): void {
         : undefined) ??
       (params.rootUri ? uriToFsPath(params.rootUri) : undefined);
     workspaceRoot = root === undefined ? undefined : resolve(root);
-    projectRoot = workspaceRoot && findProjectRoot(workspaceRoot);
+    if (workspaceRoot) updateProjectRoots(workspaceRoot);
     otherRoots = (params.workspaceFolders ?? [])
       .map(folder => resolve(uriToFsPath(folder.uri)))
       .filter(folder => folder !== workspaceRoot);
@@ -237,23 +246,26 @@ export function startServer(args: string[]): void {
 
   // --- Document synchronization ---
 
+  function updateProjectRoots(root: string): void {
+    projectRoot = findProjectRoot(root);
+    const realRoot = realPath(root) ?? root;
+    realProjectRoot = realRoot === root ? projectRoot : findProjectRoot(realRoot);
+  }
+
   /** The selected model excludes independently marked and separately declared projects. */
   function belongsToModel(fsPath: string): boolean {
     if (!isAbsolute(fsPath)) return true;
     if (otherRoots.some(root => isWithin(fsPath, root)
       && (!workspaceRoot || !isWithin(fsPath, workspaceRoot) || isWithin(root, workspaceRoot)))) return false;
-    if (!projectRoot) return true;
+    if (!workspaceRoot || !projectRoot || !realProjectRoot) return true;
 
-    if (findProjectRoot(dirname(fsPath), projectRoot) !== projectRoot) return false;
-    try {
-      const target = realpathSync.native(fsPath);
-      if (target === fsPath) return true;
-      const realRoot = realpathSync.native(projectRoot);
-      return findProjectRoot(dirname(target), realRoot) === realRoot;
-    } catch {
-      // An unsaved document need not exist on disk.
-      return true;
-    }
+    const directory = dirname(fsPath);
+    const target = realPath(fsPath);
+    // An unsaved file can still be in a linked directory.
+    const realDirectory = target ? dirname(target) : realPath(directory) ?? directory;
+    if (realDirectory !== directory && isWithin(directory, workspaceRoot)
+      && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
+    return findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
   }
 
   /** Match automatic discovery when an editor buffer no longer owns a source. */
@@ -345,7 +357,7 @@ export function startServer(args: string[]): void {
 
   /** Drop sources that moved into another project, then discover newly eligible files. */
   function refreshProjectMembership(root: string): void {
-    projectRoot = findProjectRoot(root);
+    updateProjectRoots(root);
     for (const uri of workspace.documents.getUris()) {
       if (belongsToModel(uriToFsPath(uri))) continue;
       editorUris.delete(canonicalSourceUri(uri));
@@ -356,10 +368,11 @@ export function startServer(args: string[]): void {
       if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
     }
     if (workspace.initialized) {
-      void scanWorkspaceFiles(root, path => !workspace.documents.has(fsPathToUri(path)) && belongsToModel(path))
+      const isUntracked = (uri: string) => !editorUris.has(uri) && !workspace.documents.has(uri);
+      void scanWorkspaceFiles(root, path => isUntracked(fsPathToUri(path)) && belongsToModel(path))
         .then(sources => {
-          for (const [uri] of sources) {
-            if (!workspace.documents.has(uri)) refreshDiskDocument(uri, uriToFsPath(uri));
+          for (const uri of sources.keys()) {
+            if (isUntracked(uri)) refreshDiskDocument(uri, uriToFsPath(uri));
           }
         });
     }

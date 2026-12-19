@@ -104,6 +104,7 @@ it('reports missing literals while accepting empty globs and existing metacharac
     expect(cli(...args, 'missing-*.tw').status).toBe(0);
     expect(cli(...args, filename).status).toBe(0);
   }
+  expect(cli('format', '--check', 'story\\[1\\].tw')).toMatchObject({ status: 0, stdout: '' });
   await withMcp(async client => {
     for (const name of ['spindle_check', 'spindle_format_check', 'spindle_format']) {
       const missing = await client.callTool({ name, arguments: { path: 'no-such-file.tw' } });
@@ -113,6 +114,9 @@ it('reports missing literals while accepting empty globs and existing metacharac
         expect((await client.callTool({ name, arguments: { path } })).isError).toBeFalsy();
       }
     }
+    const escaped = await client.callTool({ name: 'spindle_format_check', arguments: { path: 'story\\[1\\].tw' } });
+    expect(escaped.isError).toBeFalsy();
+    expect(JSON.stringify(escaped.content)).toContain(filename);
   });
 });
 

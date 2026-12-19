@@ -739,4 +739,13 @@ describe('formatRange', () => {
     const cursor = { line: 1, character: 0 };
     expect(await formatRange(input, { start: cursor, end: cursor })).toBe(input);
   });
+
+  it('formats a selected header while preserving its mixed line ending', async () => {
+    const input = '::  Start\r\nFirst\nSecond\n::  Next\nContent\n';
+    const result = await formatRange(input, {
+      start: { line: 0, character: 0 },
+      end: { line: 0, character: 9 },
+    });
+    expect(result).toBe(':: Start\r\nFirst\nSecond\n::  Next\nContent\n');
+  });
 });

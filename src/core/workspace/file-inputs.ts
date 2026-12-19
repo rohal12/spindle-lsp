@@ -1,6 +1,6 @@
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { hasMagic } from 'glob';
+import { hasMagic, unescape } from 'glob';
 import { canDiscoverProjectPath, findProjectFiles, isExcludedProjectFile, isMacroSource, isTweeFile } from './macro-sources.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
@@ -31,7 +31,10 @@ export async function resolveFiles(pattern: string, cwd: string, tweeOnly = fals
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-    if (!hasMagic(pattern, { magicalBraces: true })) throw new Error(`File or directory not found: ${literal}`);
+    if (unescape(pattern, { windowsPathsNoEscape: sep === '\\' }) === pattern
+      && !hasMagic(pattern, { magicalBraces: true })) {
+      throw new Error(`File or directory not found: ${literal}`);
+    }
   }
   const files = await findProjectFiles(directory, input);
   return [...new Set(files.filter(file => isTweeFile(file) || (!tweeOnly && isMacroSource(file))))];
