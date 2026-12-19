@@ -248,13 +248,12 @@ function prepareMacroConfig(
 
 /**
  * Determine the directory whose config the quick fix should target.
- * Uses the workspace root when known; otherwise walks up from the document's
- * directory to the nearest existing config (falling back to the document's
- * directory), mirroring the CLI's search.
+ * Walks up from the workspace folder or, without one, the document's
+ * directory. The starting folder is the fallback when no config exists.
  */
 function resolveConfigRoot(uri: string, workspaceRoot: string | undefined): string | null {
   if (workspaceRoot) {
-    return workspaceRoot.startsWith('file:') ? fileURLToPath(workspaceRoot) : workspaceRoot;
+    return findConfigRoot(workspaceRoot.startsWith('file:') ? fileURLToPath(workspaceRoot) : workspaceRoot);
   }
   if (!uri.startsWith('file:')) return null;
 

@@ -714,7 +714,7 @@ describe('formatDocument', () => {
 });
 
 describe('formatRange', () => {
-  it('formats the full document (range is advisory)', async () => {
+  it('formats the selected body with passage context', async () => {
     const input = ':: Start\n{if $x}\n{set $y = 1}\n{/if}\n:: Next\nContent\n';
     const result = await formatRange(input, {
       start: { line: 1, character: 0 },
@@ -725,13 +725,27 @@ describe('formatRange', () => {
     expect(lines[5]).toBe('Content');
   });
 
-  it('normalizes passage headers even outside range', async () => {
-    const input = '::  Start  [tag]\nContent\n';
+  it('keeps the unselected header and formats the selected body', async () => {
+    const input = '::  Start  [tag]\nContent  \n';
     const result = await formatRange(input, {
       start: { line: 1, character: 0 },
-      end: { line: 1, character: 0 },
+      end: { line: 1, character: 9 },
     });
-    const lines = result.split('\n');
-    expect(lines[0]).toBe(':: Start [tag]');
+    expect(result).toBe('::  Start  [tag]\nContent\n');
+  });
+
+  it('leaves the document intact for an empty selection', async () => {
+    const input = '::  Start  [tag]\nContent\n';
+    const cursor = { line: 1, character: 0 };
+    expect(await formatRange(input, { start: cursor, end: cursor })).toBe(input);
+  });
+
+  it('formats a selected header while preserving its mixed line ending', async () => {
+    const input = '::  Start\r\nFirst\nSecond\n::  Next\nContent\n';
+    const result = await formatRange(input, {
+      start: { line: 0, character: 0 },
+      end: { line: 0, character: 9 },
+    });
+    expect(result).toBe(':: Start\r\nFirst\nSecond\n::  Next\nContent\n');
   });
 });

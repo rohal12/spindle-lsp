@@ -128,6 +128,24 @@ describe('computeInlayHints', () => {
     ]);
   });
 
+  it('filters actual argument positions by line and column (#435)', () => {
+    const ws = createWorkspace(
+      { name: 'widgets.tw', content: ':: Widgets [widget]\n{widget "card" @first @second}{@first}{@second}{/widget}' },
+      { name: 'story.tw', content: ':: Start\n{card 1 2}\n{card\n  1 2}' },
+    );
+    try {
+      const hints = (line: number, start: number, end: number) =>
+        computeInlayHints('file:///story.tw', {
+          start: { line, character: start }, end: { line, character: end },
+        }, ws).map(hint => hint.label);
+      expect(hints(1, 7, 9)).toEqual(['@second:']);
+      expect(hints(1, 0, 8)).toEqual(['@first:']);
+      expect(hints(3, 0, 6)).toEqual(['@first:', '@second:']);
+    } finally {
+      ws.dispose();
+    }
+  });
+
   it('provides type hints for StoryVariables', () => {
     const ws = createWorkspace({
       name: 'test.tw',

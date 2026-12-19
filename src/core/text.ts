@@ -1,5 +1,9 @@
 import type { Position, Range } from './types.js';
 
+export function comparePositions(a: Position, b: Position): number {
+  return a.line - b.line || a.character - b.character;
+}
+
 /**
  * Build an array of line-start offsets from text.
  * lineStarts[i] is the character offset where line i begins.

@@ -4,6 +4,7 @@ import type { Range, Position } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import type { PassageMarkup } from '../core/markup/passage-markup.js';
+import { comparePositions } from '../core/text.js';
 
 // ---------------------------------------------------------------------------
 // Core inlay hints function (no LSP dependency)
@@ -31,9 +32,10 @@ export function computeInlayHints(
   if (markup === undefined) return [];
 
   const hints: InlayHintItem[] = [];
-  const inRange = (line: number) => line >= range.start.line && line <= range.end.line;
+  const inRange = (position: Position) =>
+    comparePositions(position, range.start) >= 0 && comparePositions(position, range.end) < 0;
 
-  addWidgetParamHints(markup.passages, inRange, workspace, hints);
+  addWidgetParamHints(markup.passages, range, inRange, workspace, hints);
   addTypeHints(workspace.passages.getStoryVariables(), markup.passages, inRange, hints);
   addTypeHints(workspace.passages.getStoryTransients(), markup.passages, inRange, hints);
 
@@ -46,7 +48,8 @@ export function computeInlayHints(
 
 function addWidgetParamHints(
   passages: readonly PassageMarkup[],
-  inRange: (line: number) => boolean,
+  range: Range,
+  inRange: (position: Position) => boolean,
   workspace: WorkspaceModel,
   hints: InlayHintItem[],
 ): void {
@@ -56,7 +59,8 @@ function addWidgetParamHints(
     // Invocations in the labels and attribute values that hold markup count too
     for (const token of passage.invocations) {
       if (token.isClose || token.rawArgs === '') continue;
-      if (!inRange(passage.position(token.start).line)) continue;
+      if (comparePositions(passage.position(token.start), range.end) >= 0
+        || comparePositions(passage.position(token.end), range.start) <= 0) continue;
 
       if (workspace.getEffectiveMacro(token.name)) continue;
       const widget = workspace.widgets.getWidget(token.name);
@@ -71,8 +75,10 @@ function addWidgetParamHints(
         const at = token.rawArgs.indexOf(args[i], from);
         if (at === -1) break;
         from = at + args[i].length;
+        const position = passage.position(pieceOffset(view, argsStart + at));
+        if (!inRange(position)) continue;
         hints.push({
-          position: passage.position(pieceOffset(view, argsStart + at)),
+          position,
           label: `${widget.params[i]}:`,
           kind: 'parameter',
         });
@@ -89,7 +95,7 @@ function addWidgetParamHints(
 function addTypeHints(
   special: { name: string } | undefined,
   passages: readonly PassageMarkup[],
-  inRange: (line: number) => boolean,
+  inRange: (position: Position) => boolean,
   hints: InlayHintItem[],
 ): void {
   const passage = passages.find(p => p.passage === special);
@@ -98,7 +104,7 @@ function addTypeHints(
   for (const declaration of passage.declarations.declarations) {
     if (!declaration.schema) continue;
     const position = passage.position(passage.content.indexOf('=', declaration.nameEnd));
-    if (!inRange(position.line)) continue;
+    if (!inRange(position)) continue;
     hints.push({ position, label: `: ${declaration.schema.type}`, kind: 'type' });
   }
 }

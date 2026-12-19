@@ -16,6 +16,11 @@ const MACRO_SOURCE_PATTERN = /\.[cm]?[jt]s$/i;
 /** Glob matching {@link MACRO_SOURCE_PATTERN}. */
 export const MACRO_SOURCE_GLOB = '**/*.{js,cjs,mjs,ts,cts,mts}';
 
+/** Whether a path names a Twee story source. */
+export function isTweeFile(path: string): boolean {
+  return path.endsWith('.tw') || path.endsWith('.twee');
+}
+
 /**
  * Directories excluded from automatic project source discovery:
  * dependencies and build output (bundles would duplicate the project's own

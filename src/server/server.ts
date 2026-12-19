@@ -4,8 +4,10 @@ import {
   DidChangeWatchedFilesNotification,
   FileChangeType,
 } from 'vscode-languageserver/node';
+import type { FileSystemWatcher } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { readRegularFile } from '../core/workspace/regular-files.js';
 import { canonicalSourceUri } from '../core/workspace/source-order.js';
@@ -17,14 +19,17 @@ import { gateConnection } from './story-format-gate.js';
 import { allPlugins } from '../plugins/index.js';
 import type { SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
-import { loadConfigFromDisk } from '../core/workspace/config-loader.js';
+import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
 import { unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
 import {
   MACRO_SOURCE_GLOB,
   canDiscoverProjectPath,
   findMacroSourceFiles,
   findProjectFiles,
+  findProjectRoot,
   isExcludedProjectFile,
+  isMacroSource,
+  isTweeFile,
   isWithin,
 } from '../core/workspace/macro-sources.js';
 
@@ -45,6 +50,14 @@ function uriToFsPath(uri: string): string {
  */
 function fsPathToUri(fsPath: string): string {
   return pathToFileURL(fsPath).toString();
+}
+
+function realPath(path: string): string | undefined {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -73,7 +86,10 @@ export function startServer(args: string[]): void {
   let workspace: WorkspaceModel;
   let activePlugins: SpindlePlugin[] = [];
   let workspaceRoot: string | undefined;
+  let projectRoot: string | undefined;
+  let realProjectRoot: string | undefined;
   let otherRoots: string[] = [];
+  let watchRelativePaths = false;
   let startupWarning: string | undefined;
   let completeInitialScan: () => void;
   const initialScan = new Promise<void>(resolve => { completeInitialScan = resolve; });
@@ -90,14 +106,16 @@ export function startServer(args: string[]): void {
         : undefined) ??
       (params.rootUri ? uriToFsPath(params.rootUri) : undefined);
     workspaceRoot = root === undefined ? undefined : resolve(root);
+    if (workspaceRoot) updateProjectRoots(workspaceRoot);
     otherRoots = (params.workspaceFolders ?? [])
       .map(folder => resolve(uriToFsPath(folder.uri)))
       .filter(folder => folder !== workspaceRoot);
+    watchRelativePaths = params.capabilities.workspace?.didChangeWatchedFiles?.relativePatternSupport === true;
 
     // Load project config from disk if we have a workspace root
     let projectConfig: ReturnType<typeof loadConfigFromDisk> = { macros: {} };
     try {
-      if (workspaceRoot) projectConfig = loadConfigFromDisk(workspaceRoot);
+      if (workspaceRoot) projectConfig = loadConfigFromDisk(findConfigRoot(workspaceRoot));
     } catch (error) {
       console.error('[spindle-lsp] config load failed:', error);
     }
@@ -141,6 +159,7 @@ export function startServer(args: string[]): void {
         signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
           ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
         openDocumentUri: uri => editorUris.get(canonicalSourceUri(uri)),
+        documentLanguageId: uri => documents.get(uri)?.languageId,
         ...(params.capabilities.workspace?.workspaceEdit?.documentChanges
           ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
       });
@@ -182,15 +201,24 @@ export function startServer(args: string[]): void {
   connection.onInitialized(() => {
     if (startupWarning) void connection.window.showWarningMessage(startupWarning);
     // Register for file watching (fire-and-forget — don't block the connection)
-    connection.client.register(DidChangeWatchedFilesNotification.type, {
-      watchers: [
-        { globPattern: '**/*.tw' },
-        { globPattern: '**/*.twee' },
-        { globPattern: MACRO_SOURCE_GLOB },
-        { globPattern: '**/spindle.config.*' },
-        { globPattern: '**/*twee-config.*' },
-      ],
-    }).catch(() => { /* client may not support dynamic registration */ });
+    const watchers: FileSystemWatcher[] = [
+      { globPattern: '**/*.tw' },
+      { globPattern: '**/*.twee' },
+      { globPattern: MACRO_SOURCE_GLOB },
+      { globPattern: '**/spindle.config.*' },
+      { globPattern: '**/*twee-config.*' },
+      { globPattern: '**/{package.json,.git}' },
+    ];
+    if (workspaceRoot && watchRelativePaths) {
+      for (let dir = workspaceRoot; dirname(dir) !== dir;) {
+        dir = dirname(dir);
+        watchers.push({
+          globPattern: { baseUri: fsPathToUri(dir), pattern: '{spindle.config,t3lt.twee-config}.{yaml,yml,json}' },
+        });
+      }
+    }
+    connection.client.register(DidChangeWatchedFilesNotification.type, { watchers })
+      .catch(() => { /* client may not support dynamic registration */ });
 
     // Initial workspace scan — deferred so it doesn't block request processing
     if (workspace) {
@@ -218,21 +246,39 @@ export function startServer(args: string[]): void {
 
   // --- Document synchronization ---
 
-  /** The selected model never absorbs a source from another declared folder. */
+  function updateProjectRoots(root: string): void {
+    projectRoot = findProjectRoot(root);
+    const realRoot = realPath(root) ?? root;
+    realProjectRoot = realRoot === root ? projectRoot : findProjectRoot(realRoot);
+  }
+
+  /** The selected model excludes independently marked and separately declared projects. */
   function belongsToModel(fsPath: string): boolean {
-    return !isAbsolute(fsPath) || !otherRoots.some(root => isWithin(fsPath, root)
-      && (!workspaceRoot || !isWithin(fsPath, workspaceRoot) || isWithin(root, workspaceRoot)));
+    if (!isAbsolute(fsPath)) return true;
+    if (otherRoots.some(root => isWithin(fsPath, root)
+      && (!workspaceRoot || !isWithin(fsPath, workspaceRoot) || isWithin(root, workspaceRoot)))) return false;
+    if (!workspaceRoot || !projectRoot || !realProjectRoot) return true;
+
+    const directory = dirname(fsPath);
+    const target = realPath(fsPath);
+    // An unsaved file can still be in a linked directory.
+    const realDirectory = target ? dirname(target) : realPath(directory) ?? directory;
+    if (realDirectory !== directory && isWithin(directory, workspaceRoot)
+      && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
+    return findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
   }
 
   /** Match automatic discovery when an editor buffer no longer owns a source. */
   function canDiscoverWorkspaceFile(fsPath: string): boolean {
-    return belongsToModel(fsPath)
+    return (isTweeFile(fsPath) || isMacroSource(fsPath))
       && (!workspaceRoot || isWithin(fsPath, workspaceRoot))
       && !isExcludedProjectFile(fsPath, workspaceRoot)
-      && canDiscoverProjectPath(fsPath, workspaceRoot ?? dirname(fsPath));
+      && canDiscoverProjectPath(fsPath, workspaceRoot ?? dirname(fsPath))
+      && belongsToModel(fsPath);
   }
 
   function syncEditorDocument(doc: TextDocument, identity: string): void {
+    if (!belongsToModel(uriToFsPath(doc.uri))) return;
     const previous = editorUris.get(identity) ?? identity;
     if (previous !== doc.uri && workspace.documents.has(previous)) workspace.documents.close(previous);
     editorUris.set(identity, doc.uri);
@@ -240,7 +286,7 @@ export function startServer(args: string[]): void {
   }
 
   connection.onDidOpenTextDocument(({ textDocument }) => {
-    if (!workspace || !belongsToModel(uriToFsPath(textDocument.uri))) return;
+    if (!workspace) return;
     const doc = TextDocument.create(
       textDocument.uri,
       textDocument.languageId,
@@ -270,7 +316,7 @@ export function startServer(args: string[]): void {
     if (editorUris.get(identity) !== textDocument.uri) return;
 
     const otherEditor = [...documents.values()].find(doc => canonicalSourceUri(doc.uri) === identity);
-    if (otherEditor) {
+    if (otherEditor && belongsToModel(uriToFsPath(otherEditor.uri))) {
       syncEditorDocument(otherEditor, identity);
       return;
     }
@@ -298,7 +344,7 @@ export function startServer(args: string[]): void {
   function reloadProjectConfig(): void {
     if (!workspaceRoot) return;
     try {
-      const projectConfig = loadConfigFromDisk(workspaceRoot);
+      const projectConfig = loadConfigFromDisk(findConfigRoot(workspaceRoot));
       workspace.macros.loadConfig(projectConfig.macros);
       console.error('[spindle-lsp] reloaded config macros:', Object.keys(projectConfig.macros).length);
     } catch (err) {
@@ -309,16 +355,45 @@ export function startServer(args: string[]): void {
     workspace.refresh();
   }
 
+  /** Drop sources that moved into another project, then discover newly eligible files. */
+  function refreshProjectMembership(root: string): void {
+    updateProjectRoots(root);
+    for (const uri of workspace.documents.getUris()) {
+      if (belongsToModel(uriToFsPath(uri))) continue;
+      editorUris.delete(canonicalSourceUri(uri));
+      workspace.documents.close(uri);
+    }
+    for (const doc of documents.values()) {
+      const identity = canonicalSourceUri(doc.uri);
+      if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
+    }
+    if (workspace.initialized) {
+      const isUntracked = (uri: string) => !editorUris.has(uri) && !workspace.documents.has(uri);
+      void scanWorkspaceFiles(root, path => isUntracked(fsPathToUri(path)) && belongsToModel(path))
+        .then(sources => {
+          for (const uri of sources.keys()) {
+            if (isUntracked(uri)) refreshDiskDocument(uri, uriToFsPath(uri));
+          }
+        });
+    }
+  }
+
   connection.onDidChangeWatchedFiles(({ changes }) => {
     if (!workspace) return;
 
     let configChanged = false;
+    let rootsChanged = false;
     for (const change of changes) {
       const fsPath = uriToFsPath(change.uri);
-      if (!belongsToModel(fsPath)) continue;
-      // Config files are not story documents — reload macro config instead
-      if (isConfigFileUri(change.uri)) {
-        configChanged = true;
+      if (!isAbsolute(fsPath)) continue;
+      const configFile = isConfigFileUri(change.uri);
+      const name = basename(fsPath);
+      if (configFile || name === 'package.json' || name === '.git') {
+        if (!workspaceRoot) continue;
+        const ancestor = isWithin(workspaceRoot, dirname(fsPath));
+        if (ancestor && configFile) configChanged = true;
+        const nested = isWithin(fsPath, workspaceRoot) && !isExcludedProjectFile(dirname(fsPath), workspaceRoot);
+        if (change.type !== FileChangeType.Changed && (ancestor || nested)) rootsChanged = true;
         continue;
       }
 
@@ -328,6 +403,7 @@ export function startServer(args: string[]): void {
       if (!editorUris.has(identity)) refreshDiskDocument(identity, fsPath, change.type === FileChangeType.Deleted);
     }
 
+    if (rootsChanged && workspaceRoot) refreshProjectMembership(workspaceRoot);
     if (configChanged) {
       reloadProjectConfig();
     }

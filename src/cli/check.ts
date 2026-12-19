@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
+import { parseArgs as parseNodeArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { resolveInputs, readFileContents } from '../core/workspace/file-inputs.js';
+import { resolveInputTargets, readFileContents } from '../core/workspace/file-inputs.js';
 
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { computeDiagnostics } from '../plugins/diagnostics.js';
@@ -13,6 +14,7 @@ import { formatPretty } from './reporters/pretty.js';
 import { formatJson } from './reporters/json.js';
 import { formatSarif } from './reporters/sarif.js';
 import { escapeTerminalText } from './terminal-text.js';
+import { positiveLineLength } from './arguments.js';
 
 // ---------------------------------------------------------------------------
 // Argument parsing
@@ -27,67 +29,49 @@ interface CheckOptions {
 }
 
 function parseArgs(args: string[]): CheckOptions {
+  const { positionals, tokens } = parseNodeArgs({
+    args,
+    allowPositionals: true,
+    tokens: true,
+    options: {
+      format: { type: 'string' },
+      severity: { type: 'string' },
+      config: { type: 'string' },
+      'max-line-length': { type: 'string' },
+    },
+  });
   const options: CheckOptions = {
     format: 'pretty',
     severity: null,
     configPath: null,
     maxLineLength: null,
-    patterns: [],
+    patterns: positionals.length > 0 ? positionals : ['**/*.{tw,twee}'],
   };
 
-  let i = 0;
-  while (i < args.length) {
-    const arg = args[i];
-
-    if (arg === '--format' && i + 1 < args.length) {
-      const fmt = args[i + 1];
-      if (fmt === 'pretty' || fmt === 'json' || fmt === 'sarif') {
-        options.format = fmt;
-      }
-      i += 2;
-    } else if (arg.startsWith('--format=')) {
-      const fmt = arg.slice('--format='.length);
-      if (fmt === 'pretty' || fmt === 'json' || fmt === 'sarif') {
-        options.format = fmt;
-      }
-      i++;
-    } else if (arg === '--severity' && i + 1 < args.length) {
-      const sev = args[i + 1];
-      if (sev === 'error' || sev === 'warning' || sev === 'info' || sev === 'hint') {
-        options.severity = sev;
-      }
-      i += 2;
-    } else if (arg.startsWith('--severity=')) {
-      const sev = arg.slice('--severity='.length);
-      if (sev === 'error' || sev === 'warning' || sev === 'info' || sev === 'hint') {
-        options.severity = sev;
-      }
-      i++;
-    } else if (arg === '--config' && i + 1 < args.length) {
-      options.configPath = args[i + 1];
-      i += 2;
-    } else if (arg.startsWith('--config=')) {
-      options.configPath = arg.slice('--config='.length);
-      i++;
-    } else if (arg === '--max-line-length' && i + 1 < args.length) {
-      const n = parseInt(args[i + 1], 10);
-      if (!isNaN(n) && n > 0) options.maxLineLength = n;
-      i += 2;
-    } else if (arg.startsWith('--max-line-length=')) {
-      const n = parseInt(arg.slice('--max-line-length='.length), 10);
-      if (!isNaN(n) && n > 0) options.maxLineLength = n;
-      i++;
-    } else if (!arg.startsWith('--')) {
-      options.patterns.push(arg);
-      i++;
-    } else {
-      // Skip unknown flags
-      i++;
+  for (const token of tokens) {
+    if (token.kind !== 'option') continue;
+    const value = token.value;
+    switch (token.name) {
+      case 'format':
+        if (value !== 'pretty' && value !== 'json' && value !== 'sarif') {
+          throw new Error('--format requires pretty, json or sarif');
+        }
+        options.format = value;
+        break;
+      case 'severity':
+        if (value !== 'error' && value !== 'warning' && value !== 'info' && value !== 'hint') {
+          throw new Error('--severity requires error, warning, info or hint');
+        }
+        options.severity = value;
+        break;
+      case 'config':
+        if (!value) throw new Error('--config requires a path');
+        options.configPath = value;
+        break;
+      case 'max-line-length':
+        options.maxLineLength = positiveLineLength(value);
+        break;
     }
-  }
-
-  if (options.patterns.length === 0) {
-    options.patterns = ['**/*.{tw,twee}'];
   }
 
   return options;
@@ -115,27 +99,17 @@ function filterBySeverity(
 // ---------------------------------------------------------------------------
 
 export async function runCheck(args: string[]): Promise<number> {
-  const options = parseArgs(args);
-
-  // Determine workspace root (cwd)
   const cwd = process.cwd();
-
-  // An explicit --config path is loaded exactly as given. Fail early (before
-  // globbing) if it cannot be read or parsed.
+  let options: CheckOptions;
   let explicitConfig: SpindleProjectConfig | undefined;
-  if (options.configPath) {
-    try {
-      explicitConfig = loadConfigFile(resolve(cwd, options.configPath));
-    } catch (err: unknown) {
-      console.error(escapeTerminalText(`spindle-lsp check: ${err instanceof Error ? err.message : String(err)}`));
-      return 2;
-    }
-  }
-
   let uniqueFiles: string[];
+  let selected: Map<string, string>;
   let contents: Map<string, string>;
   try {
-    uniqueFiles = await resolveInputs(options.patterns, cwd);
+    options = parseArgs(args);
+    if (options.configPath) explicitConfig = loadConfigFile(resolve(cwd, options.configPath));
+    selected = await resolveInputTargets(options.patterns, cwd);
+    uniqueFiles = [...selected.keys()];
     contents = readFileContents(uniqueFiles);
   } catch (error) {
     console.error(escapeTerminalText(`spindle-lsp check: ${error instanceof Error ? error.message : String(error)}`));
@@ -182,7 +156,8 @@ export async function runCheck(args: string[]): Promise<number> {
     const allResults: Array<{ uri: string; diagnostics: Diagnostic[] }> = [];
     let hasErrors = false;
 
-    for (const uri of fileContents.keys()) {
+    for (const path of contents.keys()) {
+      const uri = pathToFileURL(path).href;
       let diags = computeDiagnostics(uri, workspace, diagOptions);
 
       // Filter by severity if specified
@@ -191,7 +166,7 @@ export async function runCheck(args: string[]): Promise<number> {
       }
 
       if (diags.length > 0) {
-        allResults.push({ uri, diagnostics: diags });
+        allResults.push({ uri: pathToFileURL(selected.get(path)!).href, diagnostics: diags });
         if (diags.some(d => d.severity === 'error')) {
           hasErrors = true;
         }

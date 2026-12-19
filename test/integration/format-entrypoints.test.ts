@@ -329,7 +329,7 @@ for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n']] as const) {
             textDocument: { uri },
             options: { tabSize: 2, insertSpaces: true },
             ...(method === 'textDocument/rangeFormatting'
-              ? { range: { start: { line: 0, character: 0 }, end: { line: 3, character: 0 } } } : {}),
+              ? { range: { start: { line: 0, character: 0 }, end: { line: PASSAGE.split('\n').length, character: 0 } } } : {}),
           };
           const edits = await conn.sendRequest(method, params) as { range: unknown; newText: string }[];
           expect(edits).toHaveLength(1);

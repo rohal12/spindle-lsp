@@ -1,6 +1,6 @@
-import { writeFileSync } from 'node:fs';
+import { writeFormattedFile } from '../core/workspace/regular-files.js';
 import { pathToFileURL } from 'node:url';
-import { resolveFiles, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
+import { resolveInputTargets, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -68,7 +68,8 @@ export async function checkProject(
   severity?: 'error' | 'warning' | 'info' | 'hint',
   cwd: string = process.cwd(),
 ): Promise<{ results: CheckResult[]; skipped?: string }> {
-  const files = await resolveFiles(pattern, cwd);
+  const selected = await resolveInputTargets([pattern], cwd);
+  const files = [...selected.keys()];
   if (files.length === 0) return { results: [] };
 
   const fileContents = readFiles(files);
@@ -88,7 +89,7 @@ export async function checkProject(
         diags = filterBySeverity(diags, severity);
       }
 
-      const relativePath = relativeTo(cwd, filePath);
+      const relativePath = relativeTo(cwd, selected.get(filePath)!);
 
       for (const d of diags) {
         results.push({
@@ -127,11 +128,11 @@ export async function formatFiles(pattern: string, cwd: string = process.cwd()):
   let formatted = 0;
   let unchanged = 0;
   const changedFiles: string[] = [];
-  const notes = await visitFormattedFiles(pattern, cwd, (filePath, text, result) => {
+  const notes = await visitFormattedFiles(pattern, cwd, (filePath, text, result, selectedPath) => {
     if (result !== text) {
-      writeFileSync(filePath, result, 'utf-8');
+      writeFormattedFile(filePath, text, result);
       formatted++;
-      changedFiles.push(relativeTo(cwd, filePath));
+      changedFiles.push(relativeTo(cwd, selectedPath));
     } else {
       unchanged++;
     }
@@ -161,8 +162,8 @@ export async function checkFormatting(
 ): Promise<FormatCheckResult> {
   const needsFormatting: string[] = [];
   const alreadyFormatted: string[] = [];
-  const notes = await visitFormattedFiles(pattern, cwd, (filePath, text, result) => {
-    (result !== text ? needsFormatting : alreadyFormatted).push(relativeTo(cwd, filePath));
+  const notes = await visitFormattedFiles(pattern, cwd, (_filePath, text, result, selectedPath) => {
+    (result !== text ? needsFormatting : alreadyFormatted).push(relativeTo(cwd, selectedPath));
   });
 
   return { needsFormatting, alreadyFormatted, ...notes };
@@ -172,9 +173,10 @@ export async function checkFormatting(
 async function visitFormattedFiles(
   pattern: string,
   cwd: string,
-  visit: (filePath: string, text: string, formatted: string) => void,
+  visit: (filePath: string, text: string, formatted: string, selectedPath: string) => void,
 ): Promise<{ skipped?: string; warning?: string }> {
-  const files = await resolveFiles(pattern, cwd, true);
+  const selected = await resolveInputTargets([pattern], cwd, true);
+  const files = [...selected.keys()];
   if (files.length === 0) return {};
   const contents = readFiles(files);
   const { format, target, isBlock } = await buildProjectFormatContext(files, contents, cwd);
@@ -185,7 +187,7 @@ async function visitFormattedFiles(
     const text = contents.get(pathToFileURL(filePath).toString());
     if (text === undefined) continue;
     try {
-      visit(filePath, text, await formatDocument(text, { filePath, isBlock }));
+      visit(filePath, text, await formatDocument(text, { filePath, isBlock }), selected.get(filePath)!);
     } catch (error) {
       throw new Error(`${filePath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
