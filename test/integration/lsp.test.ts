@@ -1278,6 +1278,88 @@ describe('Integration: LSP server over stdio', () => {
     expect(await documentSymbolNames(session, uri)).toEqual(['Start', 'Lobby']);
   });
 
+  it('uses the same project context with the metadata tab open or closed (#437)', async () => {
+    const metadata = ':: StoryData\n{"format":"SugarCube"}\n:: Lobby\nProject passage.\n';
+    const dir = makeTempWorkspace({ 'meta.tw': metadata, 'package.json': '{}' });
+    const chapters = join(dir, 'chapters');
+    mkdirSync(chapters);
+    const excluded = join(dir, 'excluded');
+    mkdirSync(excluded);
+    writeFileSync(join(excluded, 'z-meta.tw'), ':: StoryData\n{"format":"Spindle"}\n');
+    writeFileSync(join(chapters, 'start.tw'), '::  Start\n[[Lobby]]\n');
+    const uri = uriFor(chapters, 'start.tw');
+    const metaUri = uriFor(dir, 'meta.tw');
+    const session = await startLsp(chapters, {}, {}, [chapters, excluded]);
+    const format = () => session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+
+    expect(await format()).toBeNull();
+    await didOpen(session, metaUri, metadata);
+    expect(await format()).toBeNull();
+    await didClose(session, metaUri);
+    expect(await format()).toBeNull();
+
+    writeFileSync(join(dir, 'meta.tw'), metadata.replace('SugarCube', 'Spindle'));
+    await watchedFileChanged(session, metaUri, 2);
+    expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\n[[Lobby]]\n' })]);
+    expect(await session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri }, position: { line: 1, character: 4 },
+    })).toMatchObject({ uri: metaUri });
+  });
+
+  it('uses one identity for definition and rename through a story symlink (#438)', async () => {
+    const disk = ':: Start\n[[Lobby]]\n:: Lobby\nFrom disk.\n';
+    const editor = ':: Start\n[[Lobby]]\n\n:: Lobby\nFrom editor.\n';
+    const dir = makeTempWorkspace({ 'a.tw': disk });
+    const diskUri = uriFor(dir, 'a.tw');
+    const editorUri = uriFor(dir, 'z.tw');
+    symlinkSync('a.tw', join(dir, 'z.tw'));
+    const session = await startLsp(dir);
+    const at = { textDocument: { uri: diskUri }, position: { line: 1, character: 4 } };
+    const verify = async (uri: string, line: number) => {
+      expect(await session.conn.sendRequest('textDocument/definition', at)).toMatchObject({
+        uri, range: { start: { line } },
+      });
+      const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', { ...at, newName: 'Room' });
+      expect(Object.keys(rename.changes!)).toEqual([uri]);
+      expect(rename.changes![uri]).toHaveLength(2);
+    };
+
+    await verify(diskUri, 2);
+    await didOpen(session, editorUri, editor);
+    await verify(editorUri, 3);
+    await watchedFileChanged(session, diskUri, 2);
+    await verify(editorUri, 3);
+    unlinkSync(join(dir, 'z.tw'));
+    await didClose(session, editorUri);
+    await verify(diskUri, 2);
+  });
+
+  it('suppresses document and range formatting while a StoryData source is unreadable (#439)', async () => {
+    const dir = makeTempWorkspace({ 'start.tw': '::  Start\nLeave this  \n' });
+    const meta = ':: StoryData\n{"format":"SugarCube"}\n:: Credits\n';
+    const invalid = Buffer.concat([Buffer.from(meta + 'Caf'), Buffer.from([0xe9, 0x0a])]);
+    writeFileSync(join(dir, 'meta.tw'), invalid);
+    const session = await startLsp(dir);
+    const options = { textDocument: { uri: uriFor(dir, 'start.tw') }, options: { tabSize: 2, insertSpaces: true } };
+    const format = () => session.conn.sendRequest('textDocument/formatting', options);
+    expect(await format()).toBeNull();
+    expect(await session.conn.sendRequest('textDocument/rangeFormatting', {
+      ...options, range: { start: { line: 1, character: 10 }, end: { line: 1, character: 12 } },
+    })).toBeNull();
+
+    const metaUri = uriFor(dir, 'meta.tw');
+    const spindle = meta.replace('SugarCube', 'Spindle');
+    await didOpen(session, metaUri, spindle);
+    expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\nLeave this\n' })]);
+    await didClose(session, metaUri);
+    expect(await format()).toBeNull();
+    writeFileSync(join(dir, 'meta.tw'), spindle);
+    await watchedFileChanged(session, metaUri, 2);
+    expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\nLeave this\n' })]);
+  });
+
   it('loads and reloads an inherited macro config and edits that same file (#429)', async () => {
     const configFile = 'spindle.config.yaml';
     const dir = makeTempWorkspace({ [configFile]: 'macros:\n  acme: {}\n' });
@@ -1412,6 +1494,27 @@ describe('Integration: LSP server over stdio', () => {
     expect(apply('unknownOne')).toBe(true);
     expect(apply('unknownTwo')).toBe(false);
     expect(parseYaml(readFileSync(path, 'utf8'))).toEqual({ macros: { unknownOne: { description: '' } } });
+  });
+
+  it.each([
+    {}, { documentChanges: true }, { resourceOperations: ['create'] },
+  ])('omits config creation with incomplete workspace edit capabilities %j (#441)', async workspaceEdit => {
+    const story = ':: Start\n{prnit 1}\n';
+    const dir = makeTempWorkspace({ 'story.tw': story });
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit } });
+    const uri = uriFor(dir, 'story.tw');
+    const diagnostics = (await session.waitForDiagnostics(uri, hasCode('SP100'))).filter(d => d.code === 'SP100');
+    const request = () => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+    });
+    const actions = await request();
+    expect(actions.map(action => action.title)).toContain("Change to '{print}'");
+    expect(actions.some(action => action.edit?.documentChanges)).toBe(false);
+    expect(actions.some(action => action.title.includes('spindle.config.yaml'))).toBe(false);
+
+    writeFileSync(join(dir, 'spindle.config.yaml'), 'macros: {}\n');
+    const existing = (await request()).find(action => action.title.includes('spindle.config.yaml'));
+    expect(Object.keys(existing?.edit?.changes ?? {})).toEqual([uriFor(dir, 'spindle.config.yaml')]);
   });
 
   it.each([true, false])('uses the open config for a macro quick fix, on disk=%s (#414)', async onDisk => {

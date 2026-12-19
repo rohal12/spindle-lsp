@@ -35,7 +35,6 @@ import { lexArguments } from '../core/parsing/argument-lexer.js';
 import { findLinkRuntimeMismatches, findLiteralLinkInterpolations } from '../core/parsing/link-parser.js';
 import { isRuntimePassage, isScriptOrStylesheetPassage } from '../core/parsing/passage-parser.js';
 import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
-import { isMacroSource } from '../core/workspace/macro-sources.js';
 import { unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
 import { ClosingTagEdits } from './closing-tags.js';
 
@@ -87,7 +86,7 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   if (!workspace.isSpindleProject()) return [];
 
   const doc = workspace.markup.get(uri);
-  if (!doc || isMacroSource(uri)) return [];
+  if (!doc || workspace.isMacroSource(uri)) return [];
 
   const diagnostics = [...tweeDiagnostics(doc)];
   if (doc.passages.length === 0) return diagnostics;
@@ -215,7 +214,7 @@ function storyReport(workspace: WorkspaceModel): StoryReport {
   if (kept?.generation === generation) return kept.report;
   const documents: DocumentMarkup[] = [];
   for (const uri of workspace.passages.getDocumentUris()) {
-    if (isMacroSource(uri)) continue;
+    if (workspace.isMacroSource(uri)) continue;
     const doc = workspace.markup.get(uri);
     if (doc) documents.push(doc);
   }
@@ -1255,7 +1254,7 @@ export const diagnosticsPlugin: SpindlePlugin = {
 
     const publishAll = () => {
       for (const uri of ctx.workspace.documents.getUris()) {
-        if (isMacroSource(uri)) continue;
+        if (ctx.workspace.isMacroSource(uri)) continue;
         publishFor(uri);
       }
     };

@@ -63,6 +63,7 @@ function gateRegistrations<T extends object>(
   methods: readonly string[],
   enabled: () => boolean | Promise<boolean>,
   nested: Record<string, (value: object) => object> = {},
+  editorUri?: (uri: string) => string,
 ): T {
   return new Proxy(target, {
     get(obj, prop, receiver) {
@@ -76,7 +77,17 @@ function gateRegistrations<T extends object>(
           Reflect.apply(value as Handler, obj, [
             (...args: unknown[]) => {
               const allowed = enabled();
-              const answer = (yes: boolean) => yes ? handler(...args) : null;
+              const answer = (yes: boolean) => {
+                if (!yes) return null;
+                const params = args[0] as { textDocument?: { uri: string } } | undefined;
+                if (params?.textDocument && editorUri) {
+                  const uri = editorUri(params.textDocument.uri);
+                  if (uri !== params.textDocument.uri) args[0] = {
+                    ...params, textDocument: { ...params.textDocument, uri },
+                  };
+                }
+                return handler(...args);
+              };
               return typeof allowed === 'boolean' ? answer(allowed) : allowed.then(answer);
             },
             ...rest,
@@ -99,12 +110,16 @@ function gateRegistrations<T extends object>(
  * {@link GATED_LANGUAGE_FEATURES}; a test runs every plugin against a
  * disabled gate to keep it that way.
  */
-export function gateConnection(connection: Connection, enabled: () => boolean | Promise<boolean>): Connection {
+export function gateConnection(
+  connection: Connection,
+  enabled: () => boolean | Promise<boolean>,
+  editorUri?: (uri: string) => string,
+): Connection {
   const languageFeatures: Record<string, (value: object) => object> = {};
   for (const [feature, methods] of Object.entries(GATED_LANGUAGE_FEATURES)) {
-    languageFeatures[feature] = value => gateRegistrations(value, methods, enabled);
+    languageFeatures[feature] = value => gateRegistrations(value, methods, enabled, {}, editorUri);
   }
   return gateRegistrations(connection, GATED_REQUESTS, enabled, {
     languages: value => gateRegistrations(value, [], enabled, languageFeatures),
-  });
+  }, editorUri);
 }
