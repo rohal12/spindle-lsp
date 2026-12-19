@@ -10,7 +10,7 @@ export async function createBatchWorkspace(
   contents: Map<string, string>,
   projectConfig?: SpindleProjectConfig,
   cwd?: string,
-  options?: { selectedPaths?: ReadonlyMap<string, string>; requireFormatContext?: boolean },
+  options?: { selectedPaths?: ReadonlyMap<string, string> },
 ): Promise<WorkspaceModel> {
   const commonDir = commonDirectory(files);
   const roots = new Set([...new Set(files.map(file => dirname(file)))].map(dir =>
@@ -31,7 +31,7 @@ export async function createBatchWorkspace(
     // Configure macros before initialization builds markup and usage indices.
     workspace.macros.loadConfig(config.macros);
     const sources = new Map(contents);
-    await addProjectSources(sources, root, options?.requireFormatContext);
+    await addProjectSources(sources, root);
     workspace.initialize(sources);
     return workspace;
   } catch (error) {

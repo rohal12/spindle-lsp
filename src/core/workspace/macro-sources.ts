@@ -160,13 +160,12 @@ export function findProjectRoot(dir: string, fallback = dir): string {
 export async function addProjectSources(
   contents: Map<string, string>,
   root: string,
-  requireFormatContext = false,
 ): Promise<void> {
   for (const filePath of await findProjectSources(root)) {
     if (findProjectRoot(dirname(filePath), root) !== root) continue;
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
-    if (requireFormatContext && isTweeFile(filePath)) {
+    if (isTweeFile(filePath)) {
       const text = readFormatContextSource(filePath);
       if (text !== undefined) contents.set(uri, text);
       continue;

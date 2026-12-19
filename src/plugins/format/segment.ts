@@ -6,6 +6,8 @@ export interface Passage {
   body: string;
   /** Line index in the original document where the header is. */
   startLine: number;
+  /** Exclusive end in the original document, including separator lines. */
+  endLine: number;
 }
 
 /**
@@ -22,7 +24,7 @@ export function splitPassages(text: string): Passage[] {
   let bodyLines: string[] = [];
   let startLine = 0;
 
-  function pushPassage() {
+  function pushPassage(endLine: number) {
     if (currentHeader || bodyLines.length > 0) {
       // Strip trailing blank lines that serve as separators between passages
       while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') {
@@ -32,13 +34,14 @@ export function splitPassages(text: string): Passage[] {
         header: currentHeader,
         body: bodyLines.join('\n') + (bodyLines.length > 0 ? '\n' : ''),
         startLine,
+        endLine,
       });
     }
   }
 
   for (let i = 0; i < lines.length; i++) {
     if (parsePassageHeader(lines[i], i)) {
-      pushPassage();
+      pushPassage(i);
       currentHeader = lines[i];
       bodyLines = [];
       startLine = i;
@@ -47,7 +50,7 @@ export function splitPassages(text: string): Passage[] {
     }
   }
 
-  pushPassage();
+  pushPassage(lines.length);
   return passages;
 }
 

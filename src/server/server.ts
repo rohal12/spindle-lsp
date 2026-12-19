@@ -3,6 +3,8 @@ import {
   ProposedFeatures,
   DidChangeWatchedFilesNotification,
   FileChangeType,
+  MessageType,
+  ShowMessageNotification,
 } from 'vscode-languageserver/node';
 import type { Disposable, FileSystemWatcher, Position } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -37,6 +39,11 @@ const SOURCE_WATCH_PATTERNS = [
   '**/*.tw', '**/*.twee', MACRO_SOURCE_GLOB,
   '**/spindle.config.*', '**/*twee-config.*', '**/{package.json,.git}',
 ];
+const SPINDLE_MANIFEST = 'node_modules/@rohal12/spindle/package.json';
+const EDIT_REQUESTS = new Set([
+  'onPrepareRename', 'onRenameRequest', 'onCodeAction', 'onExecuteCommand',
+  'onDocumentFormatting', 'onDocumentRangeFormatting',
+]);
 
 /**
  * Convert a file:// URI to a filesystem path.
@@ -67,8 +74,15 @@ function realPath(path: string): string | undefined {
 
 function sourceIdentity(uri: string): string {
   const path = uriToFsPath(uri);
-  const target = isAbsolute(path) ? realPath(path) : undefined;
-  return target ? fsPathToUri(target) : canonicalSourceUri(uri);
+  if (isAbsolute(path)) {
+    // A buffer can claim its file before the first save creates it.
+    for (let ancestor = path; ; ancestor = dirname(ancestor)) {
+      const target = realPath(ancestor);
+      if (target) return fsPathToUri(resolve(target, relative(ancestor, path)));
+      if (dirname(ancestor) === ancestor) break;
+    }
+  }
+  return canonicalSourceUri(uri);
 }
 
 /**
@@ -167,8 +181,9 @@ export function startServer(args: string[]): void {
     // StoryData enables Spindle semantics. Foreign projects answer null
     // (diagnostics are emptied in computeDiagnostics).
     const model = workspace;
-    const pluginConnection = gateConnection(connection, async () => {
+    const pluginConnection = gateConnection(connection, async method => {
       await initialScan;
+      if (EDIT_REQUESTS.has(method) && (rescanPending || rescanFailed || unreadableStories.size > 0)) return false;
       return model.initialized && model.isSpindleProject();
     }, resolveRequestUri);
 
@@ -179,7 +194,7 @@ export function startServer(args: string[]): void {
         connection: pluginConnection, workspace, config,
         canApplyEdit: params.capabilities.workspace?.applyEdit === true,
         canCreateFile: workspaceEdit?.documentChanges === true && workspaceEdit.resourceOperations?.includes('create'),
-        hasFormatContext: () => !rescanPending && !rescanFailed && unreadableStories.size === 0,
+        projectRoot: () => realProjectRoot,
         signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
           ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
         openDocumentUri,
@@ -240,13 +255,17 @@ export function startServer(args: string[]): void {
   }
 
   connection.onInitialized(() => {
-    if (startupWarning) void connection.window.showWarningMessage(startupWarning);
+    if (startupWarning) {
+      void connection.sendNotification(ShowMessageNotification.type, {
+        type: MessageType.Warning, message: startupWarning,
+      }).catch(() => { /* The client may already have disconnected. */ });
+    }
     const watchers: FileSystemWatcher[] = SOURCE_WATCH_PATTERNS.map(globPattern => ({ globPattern }));
     if (realWorkspaceRoot && watchRelativePaths) {
       for (let dir = realWorkspaceRoot; dirname(dir) !== dir;) {
         dir = dirname(dir);
         watchers.push({
-          globPattern: { baseUri: fsPathToUri(dir), pattern: '{package.json,.git,{spindle.config,t3lt.twee-config}.{yaml,yml,json}}' },
+          globPattern: { baseUri: fsPathToUri(dir), pattern: `{package.json,.git,{spindle.config,t3lt.twee-config}.{yaml,yml,json},${SPINDLE_MANIFEST}}` },
         });
       }
     }
@@ -435,8 +454,8 @@ export function startServer(args: string[]): void {
   }
 
   /** Re-read the project config and replace the user macro overrides. */
-  function reloadProjectConfig(): void {
-    if (!realWorkspaceRoot) return;
+  function reloadProjectConfig(): boolean {
+    if (!realWorkspaceRoot) return false;
     try {
       const projectConfig = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
       workspace.macros.loadConfig(projectConfig.macros);
@@ -444,9 +463,9 @@ export function startServer(args: string[]): void {
     } catch (err) {
       // Keep the previous config (e.g. file saved mid-edit with a syntax error)
       console.error('[spindle-lsp] config reload failed:', err);
-      return;
+      return false;
     }
-    workspace.refresh();
+    return true;
   }
 
   /** Drop sources that moved into another project, then discover newly eligible files. */
@@ -491,6 +510,7 @@ export function startServer(args: string[]): void {
 
     let configChanged = false;
     let rootsChanged = false;
+    let versionChanged = false;
     for (const change of changes) {
       let fsPath = uriToFsPath(change.uri);
       if (!isAbsolute(fsPath)) continue;
@@ -506,6 +526,14 @@ export function startServer(args: string[]): void {
         const ancestor = isWithin(realWorkspaceRoot, dirname(fsPath));
         if (ancestor && configFile) configChanged = true;
         const nested = isWithin(fsPath, realProjectRoot) && !isExcludedProjectFile(dirname(fsPath), realProjectRoot);
+        if (name === 'package.json') {
+          // Ignore unrelated dependencies, but include Spindle installations
+          // along the lookup path (including a hoisted installation).
+          const installation = resolve(fsPath, '../../../..');
+          versionChanged ||= ancestor || nested
+            || (resolve(installation, SPINDLE_MANIFEST) === fsPath
+              && isWithin(realWorkspaceRoot, installation));
+        }
         if (change.type !== FileChangeType.Changed && (ancestor || nested)) rootsChanged = true;
         continue;
       }
@@ -519,9 +547,7 @@ export function startServer(args: string[]): void {
     }
 
     if (rootsChanged && workspaceRoot) refreshProjectMembership(workspaceRoot);
-    if (configChanged) {
-      reloadProjectConfig();
-    }
+    if ((configChanged && reloadProjectConfig()) || versionChanged) workspace.refresh();
   });
 
   // --- Lifecycle ---

@@ -2,13 +2,14 @@ import { createRequire as createCompilerRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument, isAlias, isMap, isScalar, stringify as stringifyYaml } from 'yaml';
+import type { WorkspaceEdit } from 'vscode-languageserver';
 import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { DiagnosticCode, type SpindleDiagnostic } from '../core/diagnostic-codes.js';
 import { computeDiagnostics } from './diagnostics.js';
 import { isDeepStrictEqual } from 'node:util';
-import { findConfigFile, findConfigRoot } from '../core/workspace/config-loader.js';
+import { findConfigFile, findConfigRoot, parseJsonConfig } from '../core/workspace/config-loader.js';
 import { readRegularFile } from '../core/workspace/regular-files.js';
 import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
 import { isMacroSource } from '../core/workspace/macro-sources.js';
@@ -306,6 +307,7 @@ function prepareYamlConfig(text: string): MacroConfigEdit | null {
   const parent = path.length > 1 ? doc.getIn(path.slice(0, -1), true) : doc.contents;
   const macros = doc.getIn(path, true);
   const names = configuredMacroNames(isMap(macros) ? macros.toJS(doc) : undefined);
+  const eol = detectLineEnding(text) ?? '\n';
 
   if (isMap(parent) && isMap(macros) && !macros.flow && macros.items.length > 0 && macros.range) {
     const macrosKey = parent.items.find(p => isScalar(p.key) && p.key.value === 'macros')?.key;
@@ -319,13 +321,13 @@ function prepareYamlConfig(text: string): MacroConfigEdit | null {
         const nl = text.indexOf('\n', offset);
         offset = nl === -1 ? text.length : nl + 1;
       }
-      const lead = offset === text.length && text.length > 0 && !/[\r\n]$/.test(text) ? '\n' : '';
+      const lead = offset === text.length && text.length > 0 && !/[\r\n]$/.test(text) ? eol : '';
       const pos = offsetToPosition(text, offset);
       return macroName => {
         if (names.has(macroName.toLowerCase())) return null;
         const entry = stringifyYaml({ [macroName]: NEW_MACRO_ENTRY }, { indent: step })
           .replace(/^(?=.)/gm, ' '.repeat(indent));
-        return { range: { start: pos, end: pos }, newText: lead + entry };
+        return { range: { start: pos, end: pos }, newText: lead + entry.replace(/\n/g, eol) };
       };
     }
   }
@@ -337,7 +339,7 @@ function prepareYamlConfig(text: string): MacroConfigEdit | null {
     const mapping = updated.getIn(path, true);
     if (isMap(mapping)) mapping.set(macroName, updated.createNode(NEW_MACRO_ENTRY));
     else updated.setIn(path, updated.createNode({ [macroName]: NEW_MACRO_ENTRY }));
-    return minimalEdit(text, updated.toString({ lineWidth: 0 }));
+    return minimalEdit(text, updated.toString({ lineWidth: 0 }).replace(/\n/g, eol));
   };
 }
 
@@ -349,7 +351,7 @@ function prepareYamlConfig(text: string): MacroConfigEdit | null {
 function prepareJsonConfig(text: string): MacroConfigEdit | null {
   let raw: unknown;
   try {
-    raw = text.trim() ? JSON.parse(text) : {};
+    raw = text.trim() ? parseJsonConfig(text) : {};
   } catch {
     return null;
   }
@@ -365,11 +367,13 @@ function prepareJsonConfig(text: string): MacroConfigEdit | null {
 
   const indent = text.match(/^[ \t]+(?=")/m)?.[0] ?? '  ';
   const newline = /[\r\n]$/.test(text) || !text.trim() ? '\n' : '';
+  const eol = detectLineEnding(text) ?? '\n';
+  const bom = text.startsWith('\uFEFF') ? text[0] : '';
   return macroName => {
     if (names.has(macroName.toLowerCase())) return null;
     const updated = { ...container, macros: { ...entries, [macroName]: NEW_MACRO_ENTRY } };
     const root = path.length > 1 ? { ...raw, [path[0]]: updated } : updated;
-    return minimalEdit(text, JSON.stringify(root, null, indent) + newline);
+    return minimalEdit(text, bom + (JSON.stringify(root, null, indent) + newline).replace(/\n/g, eol));
   };
 }
 
@@ -428,16 +432,20 @@ function insertLinesAt(text: string, line: number, body: string, eol: string): {
  * has one, otherwise LF.
  */
 function lineEndingFor(workspace: WorkspaceModel, uri: string): string {
-  const own = workspace.documents.getText(uri) ?? '';
-  const detect = (text: string) => (text.includes('\r\n') ? '\r\n' : text.includes('\n') ? '\n' : text.includes('\r') ? '\r' : undefined);
-  const fromOwn = detect(own);
+  const fromOwn = detectLineEnding(workspace.documents.getText(uri) ?? '');
   if (fromOwn) return fromOwn;
   for (const other of [...workspace.documents.getUris()].sort()) {
     if (other === uri || isMacroSource(other)) continue;
-    const found = detect(workspace.documents.getText(other) ?? '');
+    const found = detectLineEnding(workspace.documents.getText(other) ?? '');
     if (found) return found;
   }
   return '\n';
+}
+
+function detectLineEnding(text: string): string | undefined {
+  if (text.includes('\r\n')) return '\r\n';
+  if (text.includes('\n')) return '\n';
+  return text.includes('\r') ? '\r' : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -587,6 +595,30 @@ function emptyPassageIsDestination(name: string): boolean {
 
 const APPLY_CODE_ACTION = 'spindle.applyCodeAction';
 
+function workspaceEdit(action: CodeAction, documentVersion: PluginContext['documentVersion']): WorkspaceEdit {
+  const byUri = new Map<string, TextEdit[]>();
+  for (const { uri, range, newText } of action.edits) {
+    const edits = byUri.get(uri);
+    const edit = { range, newText };
+    if (edits) edits.push(edit);
+    else byUri.set(uri, [edit]);
+  }
+  const documents = Array.from(byUri, ([uri, edits]) => ({
+    textDocument: { uri, version: documentVersion?.(uri) ?? null },
+    edits,
+  }));
+  if (!action.createFile && !documents.some(({ textDocument }) => textDocument.version !== null)) {
+    return { changes: Object.fromEntries(byUri) };
+  }
+  return {
+    documentChanges: [
+      // If the file appeared in the meantime, fail before inserting a new root.
+      ...(action.createFile ? [{ kind: 'create' as const, uri: action.createFile }] : []),
+      ...documents,
+    ],
+  };
+}
+
 function isSavedDiagnostic(value: unknown): value is SpindleDiagnostic {
   if (!value || typeof value !== 'object') return false;
   const diagnostic = value as SpindleDiagnostic;
@@ -610,13 +642,10 @@ export const codeActionsPlugin: SpindlePlugin = {
       if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)
         || (diagnostic.code !== DiagnosticCode.BrokenPassageLink && diagnostic.code !== DiagnosticCode.UnquotedPassageName)) return null;
       const action = computeCodeActions(uri, [diagnostic], ctx.workspace, {
-        workspaceRoot: ctx.config.workspaceRoot, passageEditBudget: Infinity,
+        passageEditBudget: Infinity,
       }).find(action => action.title === title && !action.deferred);
       if (action) {
-        const version = ctx.documentVersion?.(uri);
-        await ctx.connection.workspace.applyEdit(version === undefined
-          ? { changes: { [uri]: action.edits } }
-          : { documentChanges: [{ textDocument: { uri, version }, edits: action.edits }] });
+        await ctx.connection.workspace.applyEdit(workspaceEdit(action, ctx.documentVersion));
       }
       return null;
     });
@@ -650,7 +679,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         diagnostics,
         ctx.workspace,
         {
-          workspaceRoot: ctx.config.workspaceRoot,
+          workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
           openDocumentUri: ctx.openDocumentUri,
           // Clients without server-applied edits need complete direct edits.
           passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
@@ -663,26 +692,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         diagnostics: a.diagnostics?.map(d => originals.get(d)!) ?? [],
         ...(a.deferred ? {
           command: { title: a.title, command: APPLY_CODE_ACTION, arguments: [params.textDocument.uri, a.diagnostics![0], a.title] },
-        } : { edit: a.createFile
-          ? {
-            // Fail the create if the config appeared after this action was
-            // computed, before inserting a new YAML root into the existing file.
-            documentChanges: [
-              { kind: 'create' as const, uri: a.createFile },
-              ...a.edits.map(e => ({
-                textDocument: { uri: e.uri, version: null },
-                edits: [{ range: e.range, newText: e.newText }],
-              })),
-            ],
-          }
-          : {
-            changes: Object.fromEntries(
-              a.edits.map(e => [
-                e.uri,
-                [{ range: e.range, newText: e.newText }],
-              ]),
-            ),
-          } }),
+        } : { edit: workspaceEdit(a, ctx.documentVersion) }),
       }));
     });
   },

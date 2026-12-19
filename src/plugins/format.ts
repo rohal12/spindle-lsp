@@ -61,7 +61,7 @@ export async function buildProjectFormatContext(
   cwd = process.cwd(),
 ): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean }> {
   // The selector limits writes, while sibling stories still define effective roles.
-  const workspace = await createBatchWorkspace(files, contents, undefined, cwd, { requireFormatContext: true });
+  const workspace = await createBatchWorkspace(files, contents, undefined, cwd);
   try {
     return {
       format: { name: workspace.storyFormat, isSpindle: workspace.isSpindleProject() },
@@ -107,14 +107,19 @@ function snapshotIsBlock(workspace: WorkspaceModel): (name: string) => boolean {
  */
 export async function formatDocument(text: string, options?: FormatOptions): Promise<string> {
   // Byte order marks are not story text. Preserve the whole prefix without recursion.
-  let start = 0;
-  while (text.charCodeAt(start) === 0xfeff) start++;
+  const start = bomLength(text);
   const prefix = text.slice(0, start);
   text = text.slice(start);
   // Format with LF endings, then give the output the document's own style
   const eol = dominantEol(text);
   const output = await formatLf(splitLines(text).join('\n'), options);
   return prefix + output.replace(/\n/g, eol);
+}
+
+function bomLength(text: string): number {
+  let start = 0;
+  while (text.charCodeAt(start) === 0xfeff) start++;
+  return start;
 }
 
 /**
@@ -199,6 +204,7 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
   const text = doc.getText();
   if (start === 0 && end === text.length) return documentEdits(doc, options);
 
+  const prefixLength = bomLength(text);
   const opts = { ...options, isBlock: options?.isBlock ?? buildDefaultIsBlock(text) };
   const edits: TextEdit[] = [];
   function addEdit(from: number, original: string, result: string, allowEndInsertion = false): void {
@@ -248,7 +254,15 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
   for (const passage of splitPassages(text)) {
     const from = doc.offsetAt({ line: passage.startLine, character: 0 });
     const lineCount = (passage.header ? 1 : 0) + (passage.body ? splitLines(passage.body).length - 1 : 0);
-    const to = doc.offsetAt({ line: passage.startLine + lineCount, character: 0 });
+    const bodyEnd = passage.startLine + lineCount;
+    const to = doc.offsetAt({ line: bodyEnd, character: 0 });
+    // The segmenter trims separator lines from the body. Edit their whitespace
+    // independently so a selection can exclude the adjacent passages.
+    for (let line = Math.max(bodyEnd, range.start.line); line < passage.endLine && line <= range.end.line; line++) {
+      const offset = Math.max(prefixLength, doc.offsetAt({ line, character: 0 }));
+      const lineEnd = doc.offsetAt({ line, character: Infinity });
+      addEdit(offset, text.slice(offset, lineEnd), '');
+    }
     if (from >= end || to <= start) continue;
 
     const original = text.slice(from, to);
@@ -317,7 +331,6 @@ export const formatPlugin: SpindlePlugin = {
     };
 
     function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] | null {
-      if (ctx.hasFormatContext?.() === false) return null;
       const languageId = ctx.documentLanguageId?.(uri);
       if (ctx.workspace.isMacroSource(uri) || !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);

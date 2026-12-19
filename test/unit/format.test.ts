@@ -2,6 +2,27 @@ import { describe, it, expect } from 'vitest';
 import { formatDocument, formatRange } from '../../src/plugins/format.js';
 import { parsePassageHeader } from '../../src/core/parsing/passage-parser.js';
 
+it.each(['\n', '\r\n'])('formats selected passage separators and trailing blank lines (#453)', async eol => {
+  const lines = ['::  Start', 'Text ', '   ', ':: Next', 'More ', ' \t '];
+  for (const line of [2, 5]) {
+    const result = await formatRange(lines.join(eol), {
+      start: { line, character: 0 }, end: { line, character: 3 },
+    });
+    expect(result).toBe(lines.map((text, index) => line === index ? '' : text).join(eol));
+  }
+  expect(await formatRange(lines.join(eol), {
+    start: { line: 2, character: 1 }, end: { line: 2, character: 3 },
+  })).toBe(lines.join(eol));
+});
+
+it('preserves the UTF-8 BOM when trimming a selected blank first line', async () => {
+  const text = '\uFEFF   \r\n:: Start\r\nText\r\n';
+  const result = await formatRange(text, {
+    start: { line: 0, character: 0 }, end: { line: 0, character: 4 },
+  });
+  expect(result).toBe('\uFEFF\r\n:: Start\r\nText\r\n');
+});
+
 it('formats either end of a line independently within the selection (#443)', async () => {
   const original = ':: Start\r\n{if true}\r\nLine \r\n{/if}\r\n';
   expect(await formatRange(original, {

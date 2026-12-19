@@ -12,6 +12,8 @@ import {
   createMessageConnection,
   StreamMessageReader,
   StreamMessageWriter,
+  ResponseError,
+  ErrorCodes,
   type MessageConnection,
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
@@ -649,6 +651,7 @@ interface LspSession {
   conn: MessageConnection;
   publishes: PublishedDiagnostics[];
   watchers: FileSystemWatcher[];
+  warnings: string[];
   /**
    * Everything the server logged so far (vscode-languageserver forwards
    * console output to the client as window/logMessage).
@@ -730,10 +733,14 @@ async function startLsp(
 
   const publishes: PublishedDiagnostics[] = [];
   const watchers: FileSystemWatcher[] = [];
+  const warnings: string[] = [];
   const waiters: Array<() => void> = [];
   let log = '';
   conn.onNotification('window/logMessage', (params: { message: string }) => {
     log += params.message + '\n';
+  });
+  conn.onNotification('window/showMessage', (params: { type: number; message: string }) => {
+    if (params.type === 2) warnings.push(params.message);
   });
   conn.onNotification('textDocument/publishDiagnostics', (params: PublishedDiagnostics) => {
     publishes.push(params);
@@ -746,6 +753,9 @@ async function startLsp(
       }
     }
     return null;
+  });
+  conn.onRequest('window/showMessageRequest', () => {
+    throw new ResponseError(ErrorCodes.MethodNotFound, 'Warning requests unavailable');
   });
   conn.onRequest(() => null);
   conn.listen();
@@ -763,6 +773,7 @@ async function startLsp(
     conn,
     publishes,
     watchers,
+    warnings,
     log: () => log,
     latest(uri) {
       for (let i = publishes.length - 1; i >= 0; i--) {
@@ -1106,6 +1117,58 @@ describe('Integration: LSP server over stdio', () => {
     expect(JSON.stringify(hover)).toContain('Configured macro');
   });
 
+  it('keeps the server running and refreshes SP001 after dependency updates (#447 and #448)', async () => {
+    const story = ':: StoryVariables\n:: Start\n{print "Hello"}\n';
+    const dir = makeTempWorkspace({ 'story.tw': story });
+    const manifest = join(dir, 'node_modules/@rohal12/spindle/package.json');
+    mkdirSync(join(dir, 'node_modules/@rohal12/spindle'), { recursive: true });
+    const install = (version: string) => writeFileSync(manifest, JSON.stringify({ version }));
+    const declare = (version: string) => writeFileSync(join(dir, 'package.json'),
+      JSON.stringify({ dependencies: { '@rohal12/spindle': version } }));
+    declare('0.59.0');
+    install('0.59.0');
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(uri, hasCode('SP001'));
+    expect(session.warnings).toEqual([expect.stringContaining('0.59.0')]);
+    expect(await documentSymbolNames(session, uri)).toContain('Start');
+
+    const beforeUpgrade = session.publishes.length;
+    declare('0.64.53');
+    install('0.64.53');
+    await watchedFileChanged(session, uriFor(dir, 'package.json'), 2);
+    await session.waitForDiagnostics(uri, lacksCode('SP001'), beforeUpgrade);
+
+    const beforeDowngrade = session.publishes.length;
+    install('0.59.0');
+    await watchedFileChanged(session, pathToFileURL(manifest).href, 2);
+    await session.waitForDiagnostics(uri, hasCode('SP001'), beforeDowngrade);
+  });
+
+  it('versions a direct quick fix against the buffer used to compute it (#449)', async () => {
+    const oldText = ':: Start\n{prnit "hello"}\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': oldText });
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges: true } } });
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, oldText);
+    const [diagnostic] = (await session.waitForDiagnostics(uri, hasCode('SP100'))).filter(d => d.code === 'SP100');
+    const actions = () => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    const fix = (await actions()).find(action => action.title === "Change to '{print}'");
+    expect(fix?.edit?.documentChanges).toMatchObject([{ textDocument: { uri, version: 1 } }]);
+    expect(fix?.edit?.changes).toBeUndefined();
+
+    const edited = oldText.replace('{prnit', 'prefix {prnit');
+    await didChangeFull(session, uri, 2, edited);
+    expect(await actions()).toEqual([]);
+    const document = TextDocument.create(uri, 'twee', 2, edited);
+    const [edit] = fix!.edit!.documentChanges!;
+    const applied = 'edits' in edit && edit.textDocument.version === document.version
+      ? TextDocument.applyEdits(document, edit.edits) : document.getText();
+    expect(applied).toBe(edited);
+  });
+
   it('excludes dependency, build and hidden stories from scans and watcher ingestion (#123)', async () => {
     const story = ':: StoryVariables\n$x = 1\n:: Start\n{$x} [[Target]] [[DependencyOnly]]\n:: Target\nProject target.\n';
     const dir = makeTempWorkspace({ 'package.json': '{}', 'story.twee': story });
@@ -1381,7 +1444,49 @@ describe('Integration: LSP server over stdio', () => {
     await verify(diskUri, 2);
   });
 
-  it('suppresses document and range formatting while a StoryData source is unreadable (#439)', async () => {
+  it('retains editor ownership on first save through a linked workspace (#446)', async () => {
+    const dir = makeTempWorkspace({ 'package.json': '{}' });
+    mkdirSync(join(dir, 'src'));
+    symlinkSync('src', join(dir, 'linked'), 'dir');
+    const session = await startLsp(join(dir, 'linked'));
+    const editorUri = uriFor(dir, 'linked/new.tw');
+    const diskUri = uriFor(dir, 'src/new.tw');
+    const symbols = () => session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' });
+    const expected = (uri: string) => [expect.objectContaining({ name: 'Added', location: expect.objectContaining({ uri }) })];
+    await didOpen(session, editorUri, ':: Added\nFrom editor.\n');
+    expect(await symbols()).toEqual(expected(editorUri));
+    writeFileSync(fileURLToPath(diskUri), ':: Added\nFrom disk.\n');
+    await watchedFileChanged(session, diskUri, 1);
+    await watchedFileChanged(session, editorUri, 1);
+    expect(await symbols()).toEqual(expected(editorUri));
+    await didClose(session, editorUri);
+    expect(await symbols()).toEqual(expected(diskUri));
+  });
+
+  it('withholds partial rename edits while discovering the parent project (#451)', async () => {
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'outside.tw': ':: Outside\n[[Lobby]]\n' });
+    const chapters = join(dir, 'chapters');
+    mkdirSync(chapters);
+    writeFileSync(join(chapters, 'package.json'), '{}');
+    writeFileSync(join(chapters, 'start.tw'), ':: Lobby\nHello\n');
+    const session = await startLsp(chapters);
+    const uri = uriFor(chapters, 'start.tw');
+    const rename = () => session.conn.sendRequest<WorkspaceEdit | null>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 0, character: 4 }, newName: 'Room',
+    });
+    const full = { changes: expect.objectContaining({
+      [uri]: [expect.objectContaining({ newText: 'Room' })],
+      [uriFor(dir, 'outside.tw')]: [expect.objectContaining({ newText: 'Room' })],
+    }) };
+    expect(Object.keys((await rename())!.changes!)).toEqual([uri]);
+    unlinkSync(join(chapters, 'package.json'));
+    await watchedFileChanged(session, uriFor(chapters, 'package.json'), 3);
+    const immediate = await rename();
+    if (immediate !== null) expect(immediate).toMatchObject(full);
+    await expect.poll(rename).toMatchObject(full);
+  });
+
+  it('suppresses edits while a StoryData source is unreadable (#439 and #451)', async () => {
     const dir = makeTempWorkspace({ 'start.tw': '::  Start\nLeave this  \n' });
     const meta = ':: StoryData\n{"format":"SugarCube"}\n:: Credits\n';
     const invalid = Buffer.concat([Buffer.from(meta + 'Caf'), Buffer.from([0xe9, 0x0a])]);
@@ -1389,7 +1494,11 @@ describe('Integration: LSP server over stdio', () => {
     const session = await startLsp(dir);
     const options = { textDocument: { uri: uriFor(dir, 'start.tw') }, options: { tabSize: 2, insertSpaces: true } };
     const format = () => session.conn.sendRequest('textDocument/formatting', options);
+    const rename = () => session.conn.sendRequest('textDocument/rename', {
+      textDocument: options.textDocument, position: { line: 0, character: 5 }, newName: 'Room',
+    });
     expect(await format()).toBeNull();
+    expect(await rename()).toBeNull();
     expect(await session.conn.sendRequest('textDocument/rangeFormatting', {
       ...options, range: { start: { line: 1, character: 10 }, end: { line: 1, character: 12 } },
     })).toBeNull();
@@ -1398,6 +1507,7 @@ describe('Integration: LSP server over stdio', () => {
     const spindle = meta.replace('SugarCube', 'Spindle');
     await didOpen(session, metaUri, spindle);
     expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\nLeave this\n' })]);
+    expect(await rename()).toMatchObject({ changes: expect.objectContaining({ [options.textDocument.uri]: expect.any(Array) }) });
     await didClose(session, metaUri);
     expect(await format()).toBeNull();
     writeFileSync(join(dir, 'meta.tw'), spindle);
@@ -1509,11 +1619,14 @@ describe('Integration: LSP server over stdio', () => {
     expect(await definition(1)).toMatchObject({ uri: storyUri });
   });
 
-  it('fails a stale create-config action before applying its YAML insertion (#415)', async () => {
-    const text = ':: Start\n{unknownOne}\n{unknownTwo}\n';
-    const dir = makeTempWorkspace({ 'story.tw': text });
-    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges: true, resourceOperations: ['create'] } } });
-    const uri = uriFor(dir, 'story.tw');
+  it('creates a missing config in the parent project and rejects a stale create (#415 and #445)', async () => {
+    const text = ':: Start\n{unknownOne}\n{unknownTwo}\n[[Lobby]]\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'lobby.tw': ':: StoryVariables\n:: Lobby\nHello\n' });
+    const chapters = join(dir, 'chapters');
+    mkdirSync(chapters);
+    writeFileSync(join(chapters, 'story.tw'), text);
+    const session = await startLsp(chapters, {}, { workspace: { workspaceEdit: { documentChanges: true, resourceOperations: ['create'] } } });
+    const uri = uriFor(chapters, 'story.tw');
     await didOpen(session, uri, text);
     const diagnostics = await session.waitForDiagnostics(uri, ds => ds.filter(d => d.code === 'SP100').length === 2);
     const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
@@ -1544,6 +1657,12 @@ describe('Integration: LSP server over stdio', () => {
     expect(apply('unknownOne')).toBe(true);
     expect(apply('unknownTwo')).toBe(false);
     expect(parseYaml(readFileSync(path, 'utf8'))).toEqual({ macros: { unknownOne: { description: '' } } });
+    const mark = session.publishes.length;
+    await watchedFileChanged(session, pathToFileURL(path).href, 1);
+    const refreshed = await session.waitForDiagnostics(uri, ds => ds.filter(d => d.code === 'SP100').length === 1, mark);
+    expect(refreshed.some(d => d.code === 'SP300')).toBe(false);
+    const symbols = await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: 'Lobby' });
+    expect(symbols).toEqual([expect.objectContaining({ name: 'Lobby' })]);
   });
 
   it.each([
