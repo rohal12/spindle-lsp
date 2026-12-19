@@ -9,7 +9,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
-import { readRegularFile } from '../core/workspace/regular-files.js';
+import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
 import { readFormatContextSource } from '../core/workspace/format-context-source.js';
 import { canonicalSourceUri } from '../core/workspace/source-order.js';
 
@@ -350,6 +350,7 @@ export function startServer(args: string[]): void {
       && (!realProjectRoot || isWithin(fsPath, realProjectRoot))
       && !isExcludedProjectFile(fsPath, realProjectRoot)
       && canDiscoverProjectPath(fsPath, realProjectRoot ?? dirname(fsPath))
+      && isRegularFile(fsPath)
       && belongsToModel(fsPath);
   }
 

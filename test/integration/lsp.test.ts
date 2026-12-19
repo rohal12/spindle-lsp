@@ -1403,6 +1403,11 @@ describe('Integration: LSP server over stdio', () => {
     writeFileSync(join(dir, 'meta.tw'), spindle);
     await watchedFileChanged(session, metaUri, 2);
     expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\nLeave this\n' })]);
+
+    const directory = join(dir, 'folder.tw');
+    mkdirSync(directory);
+    await watchedFileChanged(session, pathToFileURL(directory).href, 1);
+    expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\nLeave this\n' })]);
   });
 
   it('loads and reloads an inherited macro config and edits that same file (#429)', async () => {
