@@ -61,7 +61,7 @@ export async function buildProjectFormatContext(
   cwd = process.cwd(),
 ): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean }> {
   // The selector limits writes, while sibling stories still define effective roles.
-  const workspace = await createBatchWorkspace(files, contents, undefined, cwd, { requireFormatContext: true });
+  const workspace = await createBatchWorkspace(files, contents, undefined, cwd);
   try {
     return {
       format: { name: workspace.storyFormat, isSpindle: workspace.isSpindleProject() },
@@ -248,7 +248,15 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
   for (const passage of splitPassages(text)) {
     const from = doc.offsetAt({ line: passage.startLine, character: 0 });
     const lineCount = (passage.header ? 1 : 0) + (passage.body ? splitLines(passage.body).length - 1 : 0);
-    const to = doc.offsetAt({ line: passage.startLine + lineCount, character: 0 });
+    const bodyEnd = passage.startLine + lineCount;
+    const to = doc.offsetAt({ line: bodyEnd, character: 0 });
+    // The segmenter trims separator lines from the body. Edit their whitespace
+    // independently so a selection can exclude the adjacent passages.
+    for (let line = Math.max(bodyEnd, range.start.line); line < passage.endLine && line <= range.end.line; line++) {
+      const offset = doc.offsetAt({ line, character: 0 });
+      const lineEnd = doc.offsetAt({ line, character: Infinity });
+      addEdit(offset, text.slice(offset, lineEnd), '');
+    }
     if (from >= end || to <= start) continue;
 
     const original = text.slice(from, to);
@@ -317,7 +325,6 @@ export const formatPlugin: SpindlePlugin = {
     };
 
     function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] | null {
-      if (ctx.hasFormatContext?.() === false) return null;
       const languageId = ctx.documentLanguageId?.(uri);
       if (ctx.workspace.isMacroSource(uri) || !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);

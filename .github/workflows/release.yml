@@ -46,59 +46,89 @@ jobs:
         run: |
           set -e
 
-          # Skip if HEAD is already tagged
-          if git tag --points-at HEAD | grep -qE '^v[0-9]'; then
-            echo "HEAD is already tagged, skipping release."
-            exit 0
+          TAG=$(git tag --points-at HEAD --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found++')
+          if [ -n "$TAG" ]; then
+            NEW_VERSION=${TAG#v}
+          else
+            # Get latest tag version
+            LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+            CURRENT_VERSION=${LATEST_TAG#v}
+
+            # Determine bump type from commits since last tag
+            # Major: "BREAKING CHANGE:" footer at start of line, or "type!:" in subject
+            # Minor: "feat:" or "feat(scope):" in subject
+            # Patch: everything else
+            BUMP="patch"
+            BODIES=$(git log "${LATEST_TAG}..HEAD" --pretty=%B 2>/dev/null || git log --pretty=%B)
+            SUBJECTS=$(git log "${LATEST_TAG}..HEAD" --pretty=%s 2>/dev/null || git log --pretty=%s)
+            # BREAKING CHANGE is treated as minor while in 0.x (pre-1.0 beta)
+            if echo "$BODIES" | grep -qE '^BREAKING CHANGE: ' || echo "$SUBJECTS" | grep -qE '^[a-z]+(\(.+\))?!: '; then
+              BUMP="minor"
+            elif echo "$SUBJECTS" | grep -qE '^feat(\(|:)'; then
+              BUMP="minor"
+            fi
+
+            # Calculate new version
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
+            case $BUMP in
+              major) NEW_VERSION="$((MAJOR+1)).0.0" ;;
+              minor) NEW_VERSION="${MAJOR}.$((MINOR+1)).0" ;;
+              patch) NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH+1))" ;;
+            esac
+
+            echo "Releasing v${NEW_VERSION} (${BUMP} bump from v${CURRENT_VERSION})"
           fi
 
-          # Get latest tag version
-          LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
-          CURRENT_VERSION=${LATEST_TAG#v}
+          PACKAGE=$(node -p 'require("./package.json").name')
+          ENCODED_PACKAGE=$(jq -rn --arg name "$PACKAGE" '$name | @uri')
+          MANIFEST=$(mktemp)
+          trap 'rm -f "$MANIFEST"' EXIT
+          read_manifest() {
+            curl --silent --show-error --output "$MANIFEST" --write-out '%{http_code}' \
+              "https://registry.npmjs.org/${ENCODED_PACKAGE}/${NEW_VERSION}"
+          }
 
-          # Determine bump type from commits since last tag
-          # Major: "BREAKING CHANGE:" footer at start of line, or "type!:" in subject
-          # Minor: "feat:" or "feat(scope):" in subject
-          # Patch: everything else
-          BUMP="patch"
-          BODIES=$(git log "${LATEST_TAG}..HEAD" --pretty=%B 2>/dev/null || git log --pretty=%B)
-          SUBJECTS=$(git log "${LATEST_TAG}..HEAD" --pretty=%s 2>/dev/null || git log --pretty=%s)
-          # BREAKING CHANGE is treated as minor while in 0.x (pre-1.0 beta)
-          if echo "$BODIES" | grep -qE '^BREAKING CHANGE: ' || echo "$SUBJECTS" | grep -qE '^[a-z]+(\(.+\))?!: '; then
-            BUMP="minor"
-          elif echo "$SUBJECTS" | grep -qE '^feat(\(|:)'; then
-            BUMP="minor"
+          STATUS=$(read_manifest)
+          if [ "$STATUS" = 404 ] && [ -z "$TAG" ]; then
+            # The build embeds the package version and npm publish runs the
+            # existing packaging smoke test before uploading.
+            npm version "$NEW_VERSION" --no-git-tag-version --allow-same-version
+            npm run build
+            npm publish
+            STATUS=$(read_manifest)
           fi
-
-          # Calculate new version
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
-          case $BUMP in
-            major) NEW_VERSION="$((MAJOR+1)).0.0" ;;
-            minor) NEW_VERSION="${MAJOR}.$((MINOR+1)).0" ;;
-            patch) NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH+1))" ;;
-          esac
-
-          echo "Releasing v${NEW_VERSION} (${BUMP} bump from v${CURRENT_VERSION})"
-
-          # Update package.json version locally (no git commit)
-          npm version "${NEW_VERSION}" --no-git-tag-version --allow-same-version
-
-          # Build after the version is set: the build injects it into dist/bin.js
-          npm run build
-
-          # Publish to npm
-          npm publish
+          if [ "$STATUS" != 200 ]; then
+            echo "::error::Cannot verify $PACKAGE@$NEW_VERSION (registry HTTP $STATUS)."
+            exit 1
+          fi
+          if ! jq -e --arg name "$PACKAGE" --arg version "$NEW_VERSION" --arg sha "$GITHUB_SHA" \
+            '.name == $name and .version == $version and .gitHead == $sha and (.dist.integrity | type == "string" and length > 0)' \
+            "$MANIFEST" > /dev/null; then
+            echo "::error::Published $PACKAGE@$NEW_VERSION did not verify for $GITHUB_SHA. Check the registry metadata and resume from the published commit."
+            exit 1
+          fi
 
           echo "version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
 
-      # The only step with the token: it creates the tag on this commit too.
+      # The only step with the GitHub token.
       - name: Tag and GitHub release
         if: steps.publish.outputs.version != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.publish.outputs.version }}
         run: |
-          gh release create "v${VERSION}" \
-            --target "$GITHUB_SHA" \
-            --title "v${VERSION}" \
-            --generate-notes
+          TAG="v${VERSION}"
+          if TAG_SHA=$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}"); then
+            if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag ${TAG} points to $TAG_SHA instead of $GITHUB_SHA."
+              exit 1
+            fi
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub release $TAG already exists."
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          fi

@@ -160,27 +160,49 @@ it('rejects an explicit macro alias that would replace a discoverable story sour
   expect(result.stderr).toContain('meta.js');
 });
 
-it('refuses to format when rejected context could determine the story format (#439)', async () => {
-  const source = '::  Start\nLeave this  \n';
+it('refuses to check or format when rejected context could determine the story format (#439 and #450)', async () => {
+  const source = '::  Start\n<<set $hp to 1>>  \n';
   const selected = join(directory, 'start.tw');
   writeFileSync(selected, source);
   writeFileSync(join(directory, 'meta.tw'), Buffer.concat([
     Buffer.from(metadata('SugarCube') + ':: Credits\nCaf'), Buffer.from([0xe9, 0x0a]),
   ]));
-  for (const args of [['--check'], []]) {
-    const result = cli('format', ...args, 'start.tw');
-    expect(result.status).toBe(2);
+  for (const args of [['format', '--check'], ['format'], ['check']]) {
+    const result = cli(...args, 'start.tw');
+    expect(result.status).toBe(args[0] === 'check' ? 1 : 2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('Cannot determine the story format');
     expect(result.stderr).toContain('Invalid UTF-8');
     expect(readFileSync(selected, 'utf8')).toBe(source);
   }
   await withMcp(async client => {
-    for (const name of ['spindle_format_check', 'spindle_format']) {
+    for (const name of ['spindle_format_check', 'spindle_format', 'spindle_check']) {
       const result = await client.callTool({ name, arguments: { path: 'start.tw' } });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain('Invalid UTF-8');
       expect(readFileSync(selected, 'utf8')).toBe(source);
     }
   });
+  writeFileSync(join(directory, 'meta.tw'), Buffer.concat([
+    Buffer.from(':: Credits\nCaf'), Buffer.from([0xe9, 0x0a]),
+  ]));
+  expect(cli('check', 'start.tw', '--format=json').stdout).toContain('SP102');
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'start.tw' } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result.content)).toContain('SP102');
+  });
+});
+
+it('loads a BOM-prefixed JSON config from discovery or --config (#454)', () => {
+  const config = 'spindle.config.json';
+  writeFileSync(join(directory, config), '\uFEFF{"macros":{"acme":{}}}');
+  writeFileSync(join(directory, 'start.tw'), ':: StoryVariables\n:: Start\n{acme}\n');
+  for (const args of [['check'], ['check', '--config', config], ['format', '--check']]) {
+    const result = cli(...args, 'start.tw');
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain('SP100');
+  }
 });
 
 it('rejects malformed UTF-8 without modifying any selected files (#430)', async () => {

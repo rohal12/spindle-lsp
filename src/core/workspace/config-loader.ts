@@ -41,7 +41,7 @@ export function parseConfig(
 
   let raw: unknown;
   if (format === 'json') {
-    raw = JSON.parse(content);
+    raw = parseJsonConfig(content);
   } else {
     raw = parseYaml(content);
   }
@@ -62,6 +62,11 @@ export function parseConfig(
       ? source.enums as Record<string, string>
       : undefined,
   };
+}
+
+/** Decode raw JSON config, accepting a single leading UTF-8 signature. */
+export function parseJsonConfig(content: string): unknown {
+  return JSON.parse(content.replace(/^\uFEFF/, ''));
 }
 
 /** Null means no metadata. Reject invalid shapes before replacing any usable config. */

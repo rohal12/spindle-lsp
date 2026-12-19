@@ -62,7 +62,7 @@ type RequestUri = (uri: string, method: string, position?: Position) => string |
 function gateRegistrations<T extends object>(
   target: T,
   methods: readonly string[],
-  enabled: () => boolean | Promise<boolean>,
+  enabled: (method: string) => boolean | Promise<boolean>,
   nested: Record<string, (value: object) => object> = {},
   requestUri?: RequestUri,
 ): T {
@@ -77,7 +77,7 @@ function gateRegistrations<T extends object>(
         return (handler: Handler, ...rest: unknown[]) =>
           Reflect.apply(value as Handler, obj, [
             (...args: unknown[]) => {
-              const allowed = enabled();
+              const allowed = enabled(prop);
               const answer = (yes: boolean) => {
                 if (!yes) return null;
                 const params = args[0] as { textDocument?: { uri: string }; position?: Position } | undefined;
@@ -114,7 +114,7 @@ function gateRegistrations<T extends object>(
  */
 export function gateConnection(
   connection: Connection,
-  enabled: () => boolean | Promise<boolean>,
+  enabled: (method: string) => boolean | Promise<boolean>,
   requestUri?: RequestUri,
 ): Connection {
   const languageFeatures: Record<string, (value: object) => object> = {};

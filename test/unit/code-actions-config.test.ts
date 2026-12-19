@@ -78,6 +78,17 @@ describe('SP100 quick fix targets the project config', () => {
 
   const macrosOf = (text: string, format: 'yaml' | 'json') => parseConfig(text, format).macros;
 
+  it.each([
+    ['yaml', 'macros:\r\n  previous: {}\r\n'],
+    ['yaml', 'macros: { previous: {} }\r\n'],
+    ['json', '\uFEFF{\r\n  "macros": {"previous": {}}\r\n}\r\n'],
+  ] as const)('preserves encoding and CRLF when applying a config edit (%s, #454 and #455)', (format, input) => {
+    const updated = fixConfig(`spindle.config.${format}`, input);
+    expect(macrosOf(updated, format)).toEqual({ previous: {}, nosuch: { description: '' } });
+    expect(updated.startsWith('\uFEFF')).toBe(input.startsWith('\uFEFF'));
+    expect(updated.replaceAll('\r\n', '')).not.toMatch(/[\r\n]/);
+  });
+
   it('creates spindle.config.yaml in the workspace root when no config exists', () => {
     const action = sp100Action();
     const uri = pathToFileURL(join(dir, 'spindle.config.yaml')).toString();
