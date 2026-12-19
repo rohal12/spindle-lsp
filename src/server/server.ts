@@ -4,7 +4,7 @@ import {
   DidChangeWatchedFilesNotification,
   FileChangeType,
 } from 'vscode-languageserver/node';
-import type { FileSystemWatcher } from 'vscode-languageserver/node';
+import type { Disposable, FileSystemWatcher, Position } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
@@ -32,6 +32,11 @@ import {
   isTweeFile,
   isWithin,
 } from '../core/workspace/macro-sources.js';
+
+const SOURCE_WATCH_PATTERNS = [
+  '**/*.tw', '**/*.twee', MACRO_SOURCE_GLOB,
+  '**/spindle.config.*', '**/*twee-config.*', '**/{package.json,.git}',
+];
 
 /**
  * Convert a file:// URI to a filesystem path.
@@ -99,6 +104,7 @@ export function startServer(args: string[]): void {
   let realProjectRoot: string | undefined;
   let otherRoots: string[] = [];
   let watchRelativePaths = false;
+  let projectWatcher: Promise<Disposable | undefined> | undefined;
   let startupWarning: string | undefined;
   let scanRevision = 0;
   let rescanPending = false;
@@ -161,14 +167,10 @@ export function startServer(args: string[]): void {
     // StoryData enables Spindle semantics. Foreign projects answer null
     // (diagnostics are emptied in computeDiagnostics).
     const model = workspace;
-    const openDocumentUri = (uri: string) => {
-      const editor = editorUris.get(documentIdentities.get(uri) ?? sourceIdentity(uri));
-      return editor === uri || (editor && belongsToModel(uriToFsPath(uri))) ? editor : undefined;
-    };
     const pluginConnection = gateConnection(connection, async () => {
       await initialScan;
       return model.initialized && model.isSpindleProject();
-    }, uri => openDocumentUri(uri) ?? uri);
+    }, resolveRequestUri);
 
     // Initialize each plugin with context
     const workspaceEdit = params.capabilities.workspace?.workspaceEdit;
@@ -220,28 +222,36 @@ export function startServer(args: string[]): void {
     };
   });
 
+  function registerWatchers(watchers: FileSystemWatcher[]): Promise<Disposable | undefined> {
+    return connection.client.register(DidChangeWatchedFilesNotification.type, { watchers })
+      .catch(() => undefined); // The client may not support dynamic registration.
+  }
+
+  function watchProjectRoot(): void {
+    if (!watchRelativePaths) return;
+    const previous = projectWatcher;
+    if (realProjectRoot && realProjectRoot !== workspaceRoot) {
+      const baseUri = fsPathToUri(realProjectRoot);
+      projectWatcher = registerWatchers(SOURCE_WATCH_PATTERNS.map(pattern => ({ globPattern: { baseUri, pattern } })));
+    } else {
+      projectWatcher = undefined;
+    }
+    void Promise.all([projectWatcher, previous]).then(([, registration]) => registration?.dispose());
+  }
+
   connection.onInitialized(() => {
     if (startupWarning) void connection.window.showWarningMessage(startupWarning);
-    // Register for file watching (fire-and-forget — don't block the connection)
-    const patterns = [
-      '**/*.tw', '**/*.twee', MACRO_SOURCE_GLOB,
-      '**/spindle.config.*', '**/*twee-config.*', '**/{package.json,.git}',
-    ];
-    const watchers: FileSystemWatcher[] = patterns.map(globPattern => ({ globPattern }));
+    const watchers: FileSystemWatcher[] = SOURCE_WATCH_PATTERNS.map(globPattern => ({ globPattern }));
     if (realWorkspaceRoot && watchRelativePaths) {
-      if (realProjectRoot && realProjectRoot !== workspaceRoot) {
-        const baseUri = fsPathToUri(realProjectRoot);
-        watchers.push(...patterns.map(pattern => ({ globPattern: { baseUri, pattern } })));
-      }
       for (let dir = realWorkspaceRoot; dirname(dir) !== dir;) {
         dir = dirname(dir);
         watchers.push({
-          globPattern: { baseUri: fsPathToUri(dir), pattern: '{spindle.config,t3lt.twee-config}.{yaml,yml,json}' },
+          globPattern: { baseUri: fsPathToUri(dir), pattern: '{package.json,.git,{spindle.config,t3lt.twee-config}.{yaml,yml,json}}' },
         });
       }
     }
-    connection.client.register(DidChangeWatchedFilesNotification.type, { watchers })
-      .catch(() => { /* client may not support dynamic registration */ });
+    void registerWatchers(watchers);
+    watchProjectRoot();
 
     // Initial workspace scan — deferred so it doesn't block request processing
     if (workspace) {
@@ -275,6 +285,34 @@ export function startServer(args: string[]): void {
   });
 
   // --- Document synchronization ---
+
+  function openDocumentUri(uri: string): string | undefined {
+    const editor = editorUris.get(documentIdentities.get(uri) ?? sourceIdentity(uri));
+    return editor === uri || (editor && belongsToModel(uriToFsPath(uri))) ? editor : undefined;
+  }
+
+  function resolveRequestUri(uri: string, method: string, position?: Position): string | undefined {
+    const editor = openDocumentUri(uri);
+    if (!editor || editor === uri) return uri;
+    const active = documents.get(editor)!;
+    const requested = documents.get(uri);
+    if (requested) return requested.getText() === active.getText() ? editor : undefined;
+    if (canonicalSourceUri(uri) === canonicalSourceUri(editor)) return editor;
+
+    // These responses carry their own target URIs. A request from the disk
+    // name can use the live index if its source agrees through the cursor line.
+    if (position && ['onDefinition', 'onReferences', 'onRenameRequest'].includes(method)) {
+      try {
+        const path = uriToFsPath(uri);
+        if (!isAbsolute(path)) return undefined;
+        const disk = TextDocument.create(uri, active.languageId, 0, readRegularFile(path));
+        const prefix = { start: { line: 0, character: 0 }, end: { line: position.line + 1, character: 0 } };
+        if (disk.getText(prefix) === active.getText(prefix)) return editor;
+      } catch {
+        // No readable source against which to validate the position.
+      }
+    }
+  }
 
   function updateProjectRoots(root: string): void {
     projectRoot = findProjectRoot(root);
@@ -412,7 +450,9 @@ export function startServer(args: string[]): void {
 
   /** Drop sources that moved into another project, then discover newly eligible files. */
   function refreshProjectMembership(root: string): void {
+    const previousRoot = realProjectRoot;
     updateProjectRoots(root);
+    if (realProjectRoot !== previousRoot) watchProjectRoot();
     for (const uri of workspace.documents.getUris()) {
       const identity = documentIdentities.get(uri);
       if (identity ? belongsToModel(uriToFsPath(uri)) : canDiscoverWorkspaceFile(uriToFsPath(uri))) continue;

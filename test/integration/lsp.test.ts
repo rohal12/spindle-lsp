@@ -16,7 +16,7 @@ import {
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CodeAction, CompletionItem, Hover, InlayHint, Location, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
+import type { CodeAction, CompletionItem, DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
 import { getCompletions } from '../../src/plugins/completions.js';
@@ -648,6 +648,7 @@ interface PublishedDiagnostics {
 interface LspSession {
   conn: MessageConnection;
   publishes: PublishedDiagnostics[];
+  watchers: FileSystemWatcher[];
   /**
    * Everything the server logged so far (vscode-languageserver forwards
    * console output to the client as window/logMessage).
@@ -728,6 +729,7 @@ async function startLsp(
   );
 
   const publishes: PublishedDiagnostics[] = [];
+  const watchers: FileSystemWatcher[] = [];
   const waiters: Array<() => void> = [];
   let log = '';
   conn.onNotification('window/logMessage', (params: { message: string }) => {
@@ -737,7 +739,14 @@ async function startLsp(
     publishes.push(params);
     for (const w of waiters.slice()) w();
   });
-  // Accept client/registerCapability and any other server-to-client request.
+  conn.onRequest('client/registerCapability', (params: RegistrationParams) => {
+    for (const registration of params.registrations) {
+      if (registration.method === 'workspace/didChangeWatchedFiles') {
+        watchers.push(...(registration.registerOptions as DidChangeWatchedFilesRegistrationOptions).watchers);
+      }
+    }
+    return null;
+  });
   conn.onRequest(() => null);
   conn.listen();
 
@@ -753,6 +762,7 @@ async function startLsp(
   const session: LspSession = {
     conn,
     publishes,
+    watchers,
     log: () => log,
     latest(uri) {
       for (let i = publishes.length - 1; i >= 0; i--) {
@@ -1308,6 +1318,31 @@ describe('Integration: LSP server over stdio', () => {
     })).toMatchObject({ uri: metaUri });
   });
 
+  it('watches sibling stories after deleting the editor folder project marker (#437)', async () => {
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'meta.tw': ':: StoryData\n{"format":"SugarCube"}\n' });
+    const chapters = join(dir, 'chapters');
+    mkdirSync(chapters);
+    writeFileSync(join(chapters, 'package.json'), '{}');
+    writeFileSync(join(chapters, 'start.tw'), '::  Start\n');
+    const session = await startLsp(chapters, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const format = () => session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri: uriFor(chapters, 'start.tw') }, options: { tabSize: 2, insertSpaces: true },
+    });
+    const parentWatch = { globPattern: { baseUri: pathToFileURL(dir).href, pattern: '**/*.tw' } };
+    expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
+    expect(session.watchers).not.toContainEqual(parentWatch);
+
+    unlinkSync(join(chapters, 'package.json'));
+    await watchedFileChanged(session, uriFor(chapters, 'package.json'), 3);
+    await expect.poll(() => session.watchers).toContainEqual(parentWatch);
+    expect(await format()).toBeNull();
+    writeFileSync(join(dir, 'meta.tw'), ':: StoryData\n{"format":"Spindle"}\n');
+    await watchedFileChanged(session, uriFor(dir, 'meta.tw'), 2);
+    await expect.poll(format).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
+  });
+
   it('uses one identity for definition and rename through a story symlink (#438)', async () => {
     const disk = ':: Start\n[[Lobby]]\n:: Lobby\nFrom disk.\n';
     const editor = ':: Start\n[[Lobby]]\n\n:: Lobby\nFrom editor.\n';
@@ -1331,6 +1366,16 @@ describe('Integration: LSP server over stdio', () => {
     await verify(editorUri, 3);
     await watchedFileChanged(session, diskUri, 2);
     await verify(editorUri, 3);
+    await didOpen(session, diskUri, disk);
+    const unformatted = editor.replace(':: Start', '::  Start');
+    await didChangeFull(session, editorUri, 2, unformatted);
+    const format = (uri: string) => session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(await format(diskUri)).toBeNull();
+    expect(await format(editorUri)).toEqual([expect.objectContaining({ newText: editor })]);
+    expect(await session.conn.sendRequest('textDocument/rename', { ...at, newName: 'Room' })).toBeNull();
+    await didClose(session, diskUri);
     unlinkSync(join(dir, 'z.tw'));
     await didClose(session, editorUri);
     await verify(diskUri, 2);

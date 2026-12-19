@@ -83,10 +83,10 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
 
   // Spindle's rules do not apply to another story format's syntax
   // (SugarCube's <</if>> is not a stray closing tag).
-  if (!workspace.isSpindleProject()) return [];
+  if (!workspace.isSpindleProject() || workspace.isMacroSource(uri)) return [];
 
   const doc = workspace.markup.get(uri);
-  if (!doc || workspace.isMacroSource(uri)) return [];
+  if (!doc) return [];
 
   const diagnostics = [...tweeDiagnostics(doc)];
   if (doc.passages.length === 0) return diagnostics;

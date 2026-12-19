@@ -149,6 +149,17 @@ it('keeps the macro type of an explicitly selected alias in CLI and MCP check (#
   });
 });
 
+it('rejects an explicit macro alias that would replace a discoverable story source (#440)', async () => {
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n{unknownMacro}\n');
+  writeFileSync(join(directory, 'meta.tw'), metadata('SugarCube'));
+  symlinkSync('meta.tw', join(directory, 'meta.js'));
+  const result = cli('check', 'story.tw', 'meta.js');
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain('Conflicting story and macro source paths');
+  expect(result.stderr).toContain('meta.tw');
+  expect(result.stderr).toContain('meta.js');
+});
+
 it('refuses to format when rejected context could determine the story format (#439)', async () => {
   const source = '::  Start\nLeave this  \n';
   const selected = join(directory, 'start.tw');

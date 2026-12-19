@@ -1,4 +1,4 @@
-import type { Connection } from 'vscode-languageserver';
+import type { Connection, Position } from 'vscode-languageserver';
 
 /**
  * Request registrations a plugin may make through the gated connection.
@@ -52,6 +52,7 @@ const GATED_LANGUAGE_FEATURES: Record<string, readonly string[]> = {
 };
 
 type Handler = (...args: unknown[]) => unknown;
+type RequestUri = (uri: string, method: string, position?: Position) => string | undefined;
 
 /**
  * A view of `target` whose `methods` register their handler (the first
@@ -63,7 +64,7 @@ function gateRegistrations<T extends object>(
   methods: readonly string[],
   enabled: () => boolean | Promise<boolean>,
   nested: Record<string, (value: object) => object> = {},
-  editorUri?: (uri: string) => string,
+  requestUri?: RequestUri,
 ): T {
   return new Proxy(target, {
     get(obj, prop, receiver) {
@@ -79,9 +80,10 @@ function gateRegistrations<T extends object>(
               const allowed = enabled();
               const answer = (yes: boolean) => {
                 if (!yes) return null;
-                const params = args[0] as { textDocument?: { uri: string } } | undefined;
-                if (params?.textDocument && editorUri) {
-                  const uri = editorUri(params.textDocument.uri);
+                const params = args[0] as { textDocument?: { uri: string }; position?: Position } | undefined;
+                if (params?.textDocument && requestUri) {
+                  const uri = requestUri(params.textDocument.uri, prop, params.position);
+                  if (uri === undefined) return null;
                   if (uri !== params.textDocument.uri) args[0] = {
                     ...params, textDocument: { ...params.textDocument, uri },
                   };
@@ -113,13 +115,13 @@ function gateRegistrations<T extends object>(
 export function gateConnection(
   connection: Connection,
   enabled: () => boolean | Promise<boolean>,
-  editorUri?: (uri: string) => string,
+  requestUri?: RequestUri,
 ): Connection {
   const languageFeatures: Record<string, (value: object) => object> = {};
   for (const [feature, methods] of Object.entries(GATED_LANGUAGE_FEATURES)) {
-    languageFeatures[feature] = value => gateRegistrations(value, methods, enabled, {}, editorUri);
+    languageFeatures[feature] = value => gateRegistrations(value, methods, enabled, {}, requestUri);
   }
   return gateRegistrations(connection, GATED_REQUESTS, enabled, {
     languages: value => gateRegistrations(value, [], enabled, languageFeatures),
-  }, editorUri);
+  }, requestUri);
 }

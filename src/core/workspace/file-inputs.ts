@@ -62,8 +62,12 @@ export async function resolveInputTargets(
     const previous = targets.get(target);
     const previousType = previous && sourceType(previous);
     const type = sourceType(path);
-    if (previousType && type && previousType !== type) {
-      throw new Error(`Conflicting story and macro source paths for the same file: ${previous}, ${path}`);
+    const conflict = [target, previous].find(other => {
+      const otherType = other && sourceType(other);
+      return type && otherType && type !== otherType;
+    });
+    if (conflict) {
+      throw new Error(`Conflicting story and macro source paths for the same file: ${path}, ${conflict}`);
     }
     if (!previous || (!previousType && type)) targets.set(target, path);
   }
