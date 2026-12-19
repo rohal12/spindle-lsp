@@ -2,6 +2,18 @@ import { describe, it, expect } from 'vitest';
 import { formatDocument, formatRange } from '../../src/plugins/format.js';
 import { parsePassageHeader } from '../../src/core/parsing/passage-parser.js';
 
+it('formats either end of a line independently within the selection (#443)', async () => {
+  const original = ':: Start\r\n{if true}\r\nLine \r\n{/if}\r\n';
+  expect(await formatRange(original, {
+    start: { line: 2, character: 4 }, end: { line: 2, character: 5 },
+  })).toBe(original.replace('Line ', 'Line'));
+
+  const underIndented = original.replace('Line ', ' Line ');
+  expect(await formatRange(underIndented, {
+    start: { line: 2, character: 0 }, end: { line: 2, character: 1 },
+  })).toBe(original.replace('Line ', '  Line '));
+});
+
 describe('formatDocument', () => {
   // -- Existing behavior -------------------------------------------------
 

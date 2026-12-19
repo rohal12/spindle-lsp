@@ -11,33 +11,32 @@ import { readRegularFile } from './regular-files.js';
  * project exclusions as the LSP scan, and never traverse symbolic links.
  */
 export async function resolveFiles(pattern: string, cwd: string, tweeOnly = false): Promise<string[]> {
-  let input = pattern;
-  let directory = cwd;
-  const literal = resolve(cwd, pattern);
-  try {
-    const stat = statSync(literal);
-    if (stat.isFile()) {
-      if (tweeOnly && (!isTweeFile(literal) || !isTweeFile(realpathSync.native(literal)))) {
-        throw new Error(`Expected a .tw or .twee file: ${literal}`);
+  const windowsPathsNoEscape = sep === '\\';
+  const magic = hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape });
+  const unescaped = magic ? pattern : unescape(pattern, { windowsPathsNoEscape });
+  const literalPaths = new Set([pattern, unescaped]);
+  for (const path of literalPaths) {
+    const literal = resolve(cwd, path);
+    try {
+      const stat = statSync(literal);
+      if (stat.isFile()) {
+        if (tweeOnly && (!isTweeFile(literal) || !isTweeFile(realpathSync.native(literal)))) {
+          throw new Error(`Expected a .tw or .twee file: ${literal}`);
+        }
+        return [literal];
       }
-      return [literal];
-    }
-    if (stat.isDirectory()) {
+      if (!stat.isDirectory()) throw new Error(`Expected a regular file or directory: ${literal}`);
       // Changing the scan root must not hide excluded ancestor segments.
-      if (isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)) return [];
-      directory = literal;
-      input = '**/*.{tw,twee}';
-    } else throw new Error(`Expected a regular file or directory: ${literal}`);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-    if (unescape(pattern, { windowsPathsNoEscape: sep === '\\' }) === pattern
-      && !hasMagic(pattern, { magicalBraces: true })) {
-      throw new Error(`File or directory not found: ${literal}`);
+      return isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)
+        ? [] : findProjectFiles(literal, '**/*.{tw,twee}');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
     }
   }
-  const files = await findProjectFiles(directory, input);
-  return [...new Set(files.filter(file => isTweeFile(file) || (!tweeOnly && isMacroSource(file))))];
+  if (!magic) throw new Error(`File or directory not found: ${resolve(cwd, unescaped)}`);
+  const files = await findProjectFiles(cwd, pattern);
+  return files.filter(file => isTweeFile(file) || (!tweeOnly && isMacroSource(file)));
 }
 
 /** Read in compiler source order before analysis or writes; failures retain their path. */
@@ -56,10 +55,21 @@ export async function resolveInputTargets(
   patterns: readonly string[], cwd: string, tweeOnly = false,
 ): Promise<Map<string, string>> {
   const targets = new Map<string, string>();
+  const sourceType = (path: string) => isTweeFile(path) ? 'story' : isMacroSource(path) ? 'macro' : undefined;
   for (const path of await resolveInputs(patterns, cwd, tweeOnly)) {
     const target = realpathSync.native(path);
     if (tweeOnly && !isTweeFile(target)) throw new Error(`Expected a .tw or .twee file: ${path}`);
-    if (!targets.has(target)) targets.set(target, path);
+    const previous = targets.get(target);
+    const previousType = previous && sourceType(previous);
+    const type = sourceType(path);
+    const conflict = [target, previous].find(other => {
+      const otherType = other && sourceType(other);
+      return type && otherType && type !== otherType;
+    });
+    if (conflict) {
+      throw new Error(`Conflicting story and macro source paths for the same file: ${path}, ${conflict}`);
+    }
+    if (!previous || (!previousType && type)) targets.set(target, path);
   }
   return targets;
 }

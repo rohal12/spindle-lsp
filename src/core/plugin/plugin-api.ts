@@ -30,6 +30,10 @@ export interface PluginContext {
   config: SpindleConfig;
   /** Whether commands can ask this client to apply an edit. */
   canApplyEdit?: boolean;
+  /** Whether workspace edits may create a file. */
+  canCreateFile?: boolean;
+  /** Whether all disk sources that can determine the story format are available. */
+  hasFormatContext?(): boolean;
   /** Whether signature parameter labels can use offsets into the signature. */
   signatureLabelOffsetSupport?: boolean;
   /** The URI used by an open editor for the same file. */

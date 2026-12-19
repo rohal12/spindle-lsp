@@ -11,13 +11,15 @@ export { compareSourceUris };
  * Supports lookup by name, URI, line number, and detects duplicates.
  */
 export class PassageIndex {
+  constructor(private readonly compareUris = compareSourceUris) {}
+
   /** Per-URI list of passages. */
   private byUri = new Map<string, Passage[]>();
 
   /** The documents' URIs in a fixed (sorted) order, so lookups never depend on the order documents were opened. */
   private sortedUris: string[] | null = null;
   private uris(): string[] {
-    return (this.sortedUris ??= [...this.byUri.keys()].sort(compareSourceUris));
+    return (this.sortedUris ??= [...this.byUri.keys()].sort(this.compareUris));
   }
 
   /**

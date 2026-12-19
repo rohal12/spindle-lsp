@@ -75,6 +75,13 @@ it.each([
   expect(result.stdout).toBe('');
 });
 
+it.each(['-v', '--version', '-h', '--help'])('checks the literal file %s after the option terminator (#442)', name => {
+  writeFileSync(join(directory, name), ':: Start\n{if true}\n');
+  const result = cli('check', '--format=json', '--', name);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain('SP101');
+});
+
 it('uses story and macro sources from broad check globs and still accepts explicit alternate extensions (#432)', async () => {
   writeFileSync(join(directory, 'story.tw'), metadata('Spindle') + ':: Start\n{unknownMacro}\n{acme}\n');
   writeFileSync(join(directory, 'macros.js'), 'Story.defineMacro({name:"acme"});');
@@ -103,6 +110,10 @@ it('reports missing literals while accepting empty globs and existing metacharac
     expect(missing.stderr).toContain('no-such-file.tw');
     expect(cli(...args, 'missing-*.tw').status).toBe(0);
     expect(cli(...args, filename).status).toBe(0);
+    const missingEscaped = cli(...args, 'missing\\[1\\].tw');
+    expect(missingEscaped.status).toBe(2);
+    expect(missingEscaped.stderr).toContain('missing[1].tw');
+    expect(cli(...args, 'missing\\[1\\]*.tw').status).toBe(0);
   }
   expect(cli('format', '--check', 'story\\[1\\].tw')).toMatchObject({ status: 0, stdout: '' });
   await withMcp(async client => {
@@ -110,6 +121,8 @@ it('reports missing literals while accepting empty globs and existing metacharac
       const missing = await client.callTool({ name, arguments: { path: 'no-such-file.tw' } });
       expect(missing.isError).toBe(true);
       expect(JSON.stringify(missing.content)).toContain('no-such-file.tw');
+      const missingEscaped = await client.callTool({ name, arguments: { path: 'missing\\[1\\].tw' } });
+      expect(missingEscaped.isError).toBe(true);
       for (const path of [filename, 'missing-*.tw']) {
         expect((await client.callTool({ name, arguments: { path } })).isError).toBeFalsy();
       }
@@ -117,6 +130,56 @@ it('reports missing literals while accepting empty globs and existing metacharac
     const escaped = await client.callTool({ name: 'spindle_format_check', arguments: { path: 'story\\[1\\].tw' } });
     expect(escaped.isError).toBeFalsy();
     expect(JSON.stringify(escaped.content)).toContain(filename);
+  });
+});
+
+it('keeps the macro type of an explicitly selected alias in CLI and MCP check (#440)', async () => {
+  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Start\n{acme}\n{unknownMacro}\n');
+  writeFileSync(join(directory, 'macros.txt'), 'Story.defineMacro({name:"acme"});\nconst sample = `\n:: Sample\n{unknownMacro}\n`;');
+  symlinkSync('macros.txt', join(directory, 'macros.js'));
+
+  const result = cli('check', 'story.tw', 'macros.txt', 'macros.js', '--format=json');
+  expect(result.stdout).toContain('Unknown macro {unknownMacro}.');
+  expect(result.stdout).not.toContain('Unknown macro {acme}.');
+  await withMcp(async client => {
+    // A standalone macro source must not lint the Twee sample inside its JS template.
+    const checked = await client.callTool({ name: 'spindle_check', arguments: { path: 'macros.js' } });
+    expect(checked.isError).toBeFalsy();
+    expect(JSON.stringify(checked.content)).not.toContain('Unknown macro {unknownMacro}.');
+  });
+});
+
+it('rejects an explicit macro alias that would replace a discoverable story source (#440)', async () => {
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n{unknownMacro}\n');
+  writeFileSync(join(directory, 'meta.tw'), metadata('SugarCube'));
+  symlinkSync('meta.tw', join(directory, 'meta.js'));
+  const result = cli('check', 'story.tw', 'meta.js');
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain('Conflicting story and macro source paths');
+  expect(result.stderr).toContain('meta.tw');
+  expect(result.stderr).toContain('meta.js');
+});
+
+it('refuses to format when rejected context could determine the story format (#439)', async () => {
+  const source = '::  Start\nLeave this  \n';
+  const selected = join(directory, 'start.tw');
+  writeFileSync(selected, source);
+  writeFileSync(join(directory, 'meta.tw'), Buffer.concat([
+    Buffer.from(metadata('SugarCube') + ':: Credits\nCaf'), Buffer.from([0xe9, 0x0a]),
+  ]));
+  for (const args of [['--check'], []]) {
+    const result = cli('format', ...args, 'start.tw');
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('Invalid UTF-8');
+    expect(readFileSync(selected, 'utf8')).toBe(source);
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_format_check', 'spindle_format']) {
+      const result = await client.callTool({ name, arguments: { path: 'start.tw' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('Invalid UTF-8');
+      expect(readFileSync(selected, 'utf8')).toBe(source);
+    }
   });
 });
 

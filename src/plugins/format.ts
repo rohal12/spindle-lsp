@@ -8,7 +8,7 @@ import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js'
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
-import { isMacroSource, isTweeFile } from '../core/workspace/macro-sources.js';
+import { isTweeFile } from '../core/workspace/macro-sources.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
 import { macroTokens } from '../core/markup/tokens.js';
@@ -61,7 +61,7 @@ export async function buildProjectFormatContext(
   cwd = process.cwd(),
 ): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean }> {
   // The selector limits writes, while sibling stories still define effective roles.
-  const workspace = await createBatchWorkspace(files, contents, undefined, cwd);
+  const workspace = await createBatchWorkspace(files, contents, undefined, cwd, { requireFormatContext: true });
   try {
     return {
       format: { name: workspace.storyFormat, isSpindle: workspace.isSpindleProject() },
@@ -201,7 +201,7 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
 
   const opts = { ...options, isBlock: options?.isBlock ?? buildDefaultIsBlock(text) };
   const edits: TextEdit[] = [];
-  function addEdit(from: number, original: string, result: string): void {
+  function addEdit(from: number, original: string, result: string, allowEndInsertion = false): void {
     if (result === original) return;
     let left = 0;
     while (left < original.length && original[left] === result[left]) left++;
@@ -211,7 +211,8 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
     const editStart = from + left;
     const editEnd = from + original.length - right;
     const editRange = { start: doc.positionAt(editStart), end: doc.positionAt(editEnd) };
-    if (editStart < start || editStart >= end || editEnd > end || doc.offsetAt(editRange.start) !== editStart
+    if (editStart < start || editEnd > end || (editStart === end && !allowEndInsertion)
+      || doc.offsetAt(editRange.start) !== editStart
       || doc.offsetAt(editRange.end) !== editEnd) return;
     edits.push({ range: editRange, newText: result.slice(left, result.length - right) });
   }
@@ -227,7 +228,20 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
     // Line-local whitespace edits can use the full passage's indentation
     // while leaving other lines and their original terminators untouched.
     for (let i = 0; i < before.length; i++) {
-      addEdit(doc.offsetAt({ line: line + i, character: 0 }), before[i], after[i]);
+      const offset = doc.offsetAt({ line: line + i, character: 0 });
+      const original = before[i];
+      const result = after[i];
+      const content = original.trim();
+      if (!content) {
+        addEdit(offset, original, result);
+        continue;
+      }
+      const originalStart = original.indexOf(content);
+      const resultStart = result.indexOf(content);
+      const originalEnd = originalStart + content.length;
+      // An insertion at the end of selected indentation still belongs to it.
+      addEdit(offset, original.slice(0, originalStart), result.slice(0, resultStart), originalStart > 0 && offset < end);
+      addEdit(offset + originalEnd, original.slice(originalEnd), result.slice(resultStart + content.length));
     }
   }
 
@@ -269,7 +283,7 @@ function isStoryDocument(uri: string, languageId: string | undefined): boolean {
   if (uri.startsWith('file:')) {
     try { source = fileURLToPath(uri); } catch { return false; }
   }
-  return !isMacroSource(source) && (isTweeFile(source) || languageId === 'twee' || languageId === 'twee3');
+  return isTweeFile(source) || languageId === 'twee' || languageId === 'twee3';
 }
 
 // ---------------------------------------------------------------------------
@@ -302,9 +316,10 @@ export const formatPlugin: SpindlePlugin = {
       isDedentingSubMacro: (name) => DEFAULT_DEDENTING.has(name.toLowerCase()),
     };
 
-    function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] {
+    function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] | null {
+      if (ctx.hasFormatContext?.() === false) return null;
       const languageId = ctx.documentLanguageId?.(uri);
-      if (!isStoryDocument(uri, languageId)) return [];
+      if (ctx.workspace.isMacroSource(uri) || !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
       const doc = TextDocument.create(uri, 'twee', 0, text);
