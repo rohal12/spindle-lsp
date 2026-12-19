@@ -118,14 +118,22 @@ jobs:
           VERSION: ${{ steps.publish.outputs.version }}
         run: |
           TAG="v${VERSION}"
-          if TAG_SHA=$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}"); then
+          REF="refs/tags/$TAG"
+          # Check the remote tag, including annotated tags, after publication.
+          REFS=$(git ls-remote origin "$REF" "$REF^{}")
+          TAG_SHA=$(awk -v ref="$REF" '
+            $2 == ref { tag = $1 }
+            $2 == ref "^{}" { peeled = $1 }
+            END { print (peeled != "" ? peeled : tag) }
+          ' <<< "$REFS")
+          if [ -n "$TAG_SHA" ]; then
             if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
               echo "::error::Tag ${TAG} points to $TAG_SHA instead of $GITHUB_SHA."
               exit 1
             fi
           else
             gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+              -f "ref=$REF" -f "sha=$GITHUB_SHA" >/dev/null
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "GitHub release $TAG already exists."

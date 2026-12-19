@@ -15,6 +15,14 @@ it.each(['\n', '\r\n'])('formats selected passage separators and trailing blank 
   })).toBe(lines.join(eol));
 });
 
+it('preserves the UTF-8 BOM when trimming a selected blank first line', async () => {
+  const text = '\uFEFF   \r\n:: Start\r\nText\r\n';
+  const result = await formatRange(text, {
+    start: { line: 0, character: 0 }, end: { line: 0, character: 4 },
+  });
+  expect(result).toBe('\uFEFF\r\n:: Start\r\nText\r\n');
+});
+
 it('formats either end of a line independently within the selection (#443)', async () => {
   const original = ':: Start\r\n{if true}\r\nLine \r\n{/if}\r\n';
   expect(await formatRange(original, {
