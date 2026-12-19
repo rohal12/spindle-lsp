@@ -1,6 +1,8 @@
 import { VERSION } from './version.js';
 
 const args = process.argv.slice(2);
+const terminator = args.indexOf('--');
+const optionArgs = terminator === -1 ? args : args.slice(0, terminator);
 
 const HELP = `\
 spindle-lsp v${VERSION}
@@ -31,10 +33,10 @@ Check options:
   --config <path>                Path to config file
   --max-line-length <n>          Warn on lines exceeding n characters`;
 
-if (args.includes('--help') || args.includes('-h')) {
+if (optionArgs.includes('--help') || optionArgs.includes('-h')) {
   console.log(HELP);
   process.exitCode = 0;
-} else if (args.includes('--version') || args.includes('-v')) {
+} else if (optionArgs.includes('--version') || optionArgs.includes('-v')) {
   console.log(VERSION);
   process.exitCode = 0;
 } else if (args[0] === 'check') {

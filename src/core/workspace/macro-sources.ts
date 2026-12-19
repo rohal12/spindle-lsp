@@ -7,6 +7,7 @@ import type { Path } from 'glob';
 import { findConfigFile } from './config-loader.js';
 import { compareSourcePaths } from './source-order.js';
 import { isRegularFile, readRegularFile } from './regular-files.js';
+import { readFormatContextSource } from './format-context-source.js';
 
 /**
  * JavaScript/TypeScript files scanned for `Story.defineMacro({...})` calls.
@@ -82,6 +83,15 @@ export function findMacroSourceFiles(root: string): Promise<string[]> {
   return findProjectFiles(root, MACRO_SOURCE_GLOB);
 }
 
+/** Discover all story and macro sources under the same project root. */
+export async function findProjectSources(root: string): Promise<string[]> {
+  const [stories, macros] = await Promise.all([
+    findProjectFiles(root, '**/*.{tw,twee}'),
+    findMacroSourceFiles(root),
+  ]);
+  return [...stories, ...macros];
+}
+
 /**
  * Find the files matching `pattern` under `root` (absolute paths), skipping
  * symbolic links, hidden entries, dependencies and build output like
@@ -150,15 +160,17 @@ export function findProjectRoot(dir: string, fallback = dir): string {
 export async function addProjectSources(
   contents: Map<string, string>,
   root: string,
+  requireFormatContext = false,
 ): Promise<void> {
-  const [stories, macros] = await Promise.all([
-    findProjectFiles(root, '**/*.{tw,twee}'),
-    findMacroSourceFiles(root),
-  ]);
-  for (const filePath of [...stories, ...macros]) {
+  for (const filePath of await findProjectSources(root)) {
     if (findProjectRoot(dirname(filePath), root) !== root) continue;
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
+    if (requireFormatContext && isTweeFile(filePath)) {
+      const text = readFormatContextSource(filePath);
+      if (text !== undefined) contents.set(uri, text);
+      continue;
+    }
     try {
       contents.set(uri, readRegularFile(filePath));
     } catch {

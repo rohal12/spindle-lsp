@@ -657,7 +657,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         },
       );
 
-      return actions.map(a => ({
+      return actions.filter(a => !a.createFile || ctx.canCreateFile).map(a => ({
         title: a.title,
         kind: a.kind,
         diagnostics: a.diagnostics?.map(d => originals.get(d)!) ?? [],

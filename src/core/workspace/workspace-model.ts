@@ -8,7 +8,7 @@ import { VariableTracker } from './variable-tracker.js';
 import { WidgetRegistry } from './widget-registry.js';
 import { MarkupIndex } from '../markup/markup-index.js';
 import type { PassageMarkup } from '../markup/passage-markup.js';
-import { isMacroSource } from './macro-sources.js';
+import { isMacroSource, isTweeFile } from './macro-sources.js';
 import {
   UNDECLARED_STORY_FORMAT,
   resolveStoryFormat,
@@ -29,6 +29,10 @@ export interface WorkspaceModelConfig {
    * @rohal12/spindle installed there (or in an ancestor's node_modules).
    */
   workspaceRoot?: string;
+  /** Selected paths can classify a physical batch source by its explicit alias. */
+  sourcePaths?: ReadonlyMap<string, string>;
+  /** The disk identity of an open editor buffer. */
+  diskUri?(uri: string): string;
 }
 
 /**
@@ -94,6 +98,9 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   private readonly workspaceRoot: string | undefined;
+  private readonly sourcePaths: ReadonlyMap<string, string> | undefined;
+  private readonly diskUri: (uri: string) => string;
+  private readonly compareSources: typeof compareSourceUris;
   /** The version installed under the workspace root, read at startup and on refresh(). */
   private installedVersion: string | undefined;
   /** The `format-version` StoryData declares. */
@@ -112,7 +119,12 @@ export class WorkspaceModel extends EventEmitter {
   constructor(config?: WorkspaceModelConfig) {
     super();
     this.documents = new DocumentStore();
-    this.passages = new PassageIndex();
+    this.sourcePaths = config?.sourcePaths;
+    this.diskUri = config?.diskUri ?? (uri => uri);
+    this.compareSources = config?.diskUri
+      ? (left, right) => compareSourceUris(this.diskUri(left), this.diskUri(right))
+      : compareSourceUris;
+    this.passages = new PassageIndex(this.compareSources);
     this._macros = new MacroRegistry();
     this.macros.onChange = () => this.markup?.invalidate();
     this._variables = new VariableTracker();
@@ -216,6 +228,14 @@ export class WorkspaceModel extends EventEmitter {
     return this.passages.getPassagesInDocument(uri).length > 0;
   }
 
+  /** Whether the document is indexed as a standalone JS/TS macro source. */
+  isMacroSource(uri: string): boolean {
+    const selected = this.sourcePaths?.get(uri);
+    if (selected) return isMacroSource(selected);
+    const disk = this.diskUri(uri);
+    return !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
+  }
+
   /**
    * The story format named by the project's StoryData passage (trimmed), or
    * undefined if no StoryData passage names one.
@@ -254,7 +274,7 @@ export class WorkspaceModel extends EventEmitter {
   private handleDocumentChange(uri: string): void {
     const text = this.documents.getText(uri);
     // JS/TS macro sources only feed macro discovery — they hold no passages
-    if (text !== undefined && !isMacroSource(uri)) {
+    if (text !== undefined && !this.isMacroSource(uri)) {
       this.passages.rebuild(uri, text);
     }
     this.analysisPending = true;
@@ -279,7 +299,7 @@ export class WorkspaceModel extends EventEmitter {
   private rebuildAll(): void {
     for (const uri of this.documents.getUris()) {
       const text = this.documents.getText(uri);
-      if (text !== undefined && !isMacroSource(uri)) {
+      if (text !== undefined && !this.isMacroSource(uri)) {
         this.passages.rebuild(uri, text);
       }
     }
@@ -329,11 +349,11 @@ export class WorkspaceModel extends EventEmitter {
     const scriptBodies = new Map<string, Map<Passage, string>>();
 
     // Use a stable source order within each runtime phase.
-    for (const uri of this.documents.getUris().sort(compareSourceUris)) {
+    for (const uri of this.documents.getUris().sort(this.compareSources)) {
       const text = this.documents.getText(uri);
       if (!text) continue;
 
-      if (isMacroSource(uri)) {
+      if (this.isMacroSource(uri)) {
         for (const macro of discoverMacros(text)) found.push(macro);
         continue;
       }
@@ -420,7 +440,7 @@ export class WorkspaceModel extends EventEmitter {
       this.widgets.recordInvocations(doc.uri, passages);
     }
     for (const uri of this.documents.getUris()) {
-      if (isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] });
+      if (this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] });
     }
     this.variables.setStoryPassages([...effective].flatMap(passage => effectPassages.get(passage) ?? []));
   }
@@ -428,7 +448,7 @@ export class WorkspaceModel extends EventEmitter {
   /** The story documents' markup; JavaScript/TypeScript sources hold no passages. */
   private readDocuments() {
     return this.documents.getUris().flatMap(uri => {
-      const markup = isMacroSource(uri) ? undefined : this.markup.get(uri);
+      const markup = this.isMacroSource(uri) ? undefined : this.markup.get(uri);
       return markup ? [markup] : [];
     });
   }
