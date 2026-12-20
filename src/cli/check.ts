@@ -133,7 +133,7 @@ export async function runCheck(args: string[]): Promise<number> {
   let workspace;
   try {
     workspace = await createBatchWorkspace(uniqueFiles, fileContents, explicitConfig, cwd, {
-      selectedPaths: inputs.selected, compilerProject: inputs.compilerProject,
+      selectedPaths: inputs.selected, project: inputs.project,
     });
   } catch (error) {
     console.error(escapeTerminalText(error instanceof Error ? error.message : String(error)));

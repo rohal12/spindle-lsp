@@ -3,6 +3,13 @@ import { createRequire as createCompilerRequire } from 'node:module';
 import { isSpecialPassage } from '@rohal12/spindle/tooling';
 import { withoutCr } from '../text.js';
 
+const compiler = createCompilerRequire(import.meta.url);
+
+export function parseCompilerTwee(text: string, twee2Compat = false) {
+  const { parseTwee } = compiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  return parseTwee(text, { twee2Compat });
+}
+
 export interface ParsedPassageHeader {
   name: string;
   tags: string[];
@@ -15,8 +22,7 @@ export interface ParsedPassageHeader {
 export function encodePassageName(name: string): string | undefined {
   if (!name || /[\r\n]/.test(name)) return undefined;
   const encoded = name.replace(/[[\]{}\\]/g, '\\$&');
-  const { parseTwee } = createCompilerRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-  const parsed = parseTwee(`:: ${encoded}`);
+  const parsed = parseCompilerTwee(`:: ${encoded}`);
   return parsed.passages.length === 1 && parsed.passages[0].name === name
     && !parsed.diagnostics.some(d => d.level === 'error') ? encoded : undefined;
 }
@@ -78,8 +84,7 @@ export function parsePassageHeader(rawLine: string, lineNumber: number): ParsedP
       // Metadata decoding is a compiler warning, not a lost passage boundary.
       // Ask the compiler about this line alone so malformed delimiters or
       // extra optional blocks still reject the header without a second lexer.
-      const { parseTwee } = createCompilerRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-      if (parseTwee(line.slice(bomLength)).passages.length !== 1) return null;
+      if (parseCompilerTwee(line.slice(bomLength)).passages.length !== 1) return null;
     }
   }
 
@@ -106,6 +111,33 @@ export function parsePassageHeader(rawLine: string, lineNumber: number): ParsedP
     headerRange,
     nameRange,
   };
+}
+
+/** Map the compiler's legacy header back to the authored name and line. */
+export function legacyPassageHeader(
+  rawLine: string, lineNumber: number, passage: import('@rohal12/twee-ts').Passage,
+): ParsedPassageHeader {
+  const line = withoutCr(rawLine);
+  const ordinary = parsePassageHeader(line, lineNumber);
+  const headerRange = {
+    start: { line: lineNumber, character: 0 },
+    end: { line: lineNumber, character: line.length },
+  };
+  let nameRange = ordinary?.name === passage.name ? ordinary.nameRange : undefined;
+  if (!nameRange) {
+    // Compatibility conversion replaces a suffix. The name's characters
+    // still occupy the original columns, including any escape prefixes.
+    const start = /^\uFEFF*::\p{White_Space}*/u.exec(line)?.[0].length ?? 0;
+    let end = start;
+    let decoded = 0;
+    while (end < line.length && decoded < passage.name.length) {
+      const character = line[end] === '\\' ? line[++end] : line[end];
+      if (decoded > 0 || !/\p{White_Space}/u.test(character ?? '')) decoded++;
+      end++;
+    }
+    nameRange = { start: { line: lineNumber, character: start }, end: { line: lineNumber, character: end } };
+  }
+  return { name: passage.name, tags: passage.tags, meta: passage.metadata, headerRange, nameRange };
 }
 
 /** Tags whose passages hold JavaScript or CSS instead of story markup. */

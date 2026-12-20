@@ -26,8 +26,12 @@ const metadata = (format: string, version = '0.60.0') =>
   `:: StoryData\n${JSON.stringify({ format, 'format-version': version })}\n`;
 const skipped = 'Skipped: story format is SugarCube, not Spindle';
 
+function cliFrom(cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, [dist.executable, ...args], { cwd, encoding: 'utf8' });
+}
+
 function cli(...args: string[]) {
-  return spawnSync(process.execPath, [dist.executable, ...args], { cwd: directory, encoding: 'utf8' });
+  return cliFrom(directory, ...args);
 }
 
 async function withMcp(run: (client: Client) => Promise<void>, nodeArgs: string[] = []): Promise<void> {
@@ -166,6 +170,129 @@ it('uses compiler sources for implicit CLI and MCP selections, including case-va
     }
   });
   expect(readFileSync(join(directory, 'z-draft.tw'), 'utf8')).toBe(metadata('SugarCube'));
+});
+
+it('rejects a mixed compiled and draft story while allowing explicit drafts (#487)', async () => {
+  const active = metadata('SugarCube') + '::  Start\n';
+  writeFileSync(join(directory, 'active.tw'), active);
+  writeFileSync(join(directory, 'z-draft.tw'), metadata('Spindle') + '::  Start\n{unknownMacro}\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["active.tw"]}');
+  for (const command of ['check', 'format']) {
+    const mixed = cli(command, 'active.tw', 'z-draft.tw');
+    expect(mixed.status).toBeGreaterThan(0);
+    expect(mixed.stderr).toContain('compiler-selected story sources with drafts');
+  }
+  expect(await checkFormatting('z-draft.tw', directory)).toMatchObject({ needsFormatting: ['z-draft.tw'] });
+  expect(cli('check', '--format=json', 'z-draft.tw').stdout).toContain('SP100');
+  expect(readFileSync(join(directory, 'active.tw'), 'utf8')).toBe(active);
+});
+
+it('assigns explicitly selected external and nested sources to the invoking compiler project (#488)', async () => {
+  const project = join(directory, 'project');
+  const nested = join(project, 'src', 'nested');
+  const shared = join(directory, 'shared');
+  mkdirSync(nested, { recursive: true });
+  mkdirSync(shared);
+  writeFileSync(join(nested, 'package.json'), '{}');
+  writeFileSync(join(project, 'twee-ts.config.json'), '{"sources":["src","../shared"]}');
+  writeFileSync(join(project, 'src', 'meta.tw'), metadata('SugarCube'));
+  const paths = ['src/nested/story.tw', '../shared/story.tw'];
+  for (const file of paths) {
+    writeFileSync(join(project, file), '::  Start\n');
+    expect(cliFrom(project, 'format', '--check', file).stderr).toContain(skipped);
+    expect(await checkFormatting(file, project)).toMatchObject({ skipped });
+  }
+  const mixed = cliFrom(project, 'format', ...paths);
+  expect(mixed.status, mixed.stderr).toBe(0);
+  expect(mixed.stderr).toContain(skipped);
+  for (const file of paths) expect(readFileSync(join(project, file), 'utf8')).toBe('::  Start\n');
+});
+
+it('scopes implicit batches launched from a subdirectory to the active project (#489)', async () => {
+  const src = join(directory, 'src');
+  const example = join(directory, 'example');
+  mkdirSync(src);
+  mkdirSync(example);
+  writeFileSync(join(example, 'package.json'), '{}');
+  writeFileSync(join(example, 'example.tw'), '::  Start\n{exampleMacro}\n');
+  writeFileSync(join(directory, 'story.tw'), '::  Start\n{projectMacro}\n');
+  for (const cwd of [directory, src]) {
+    const check = cliFrom(cwd, 'check', '--format=json');
+    expect(check.stdout).toContain('projectMacro');
+    expect(check.stdout).not.toContain('exampleMacro');
+    const format = cliFrom(cwd, 'format', '--check');
+    expect(format.status, format.stderr).toBe(1);
+    expect(format.stdout).toContain('story.tw');
+    expect(format.stdout).not.toContain('example.tw');
+    expect((await checkFormatting(undefined, cwd)).needsFormatting).toHaveLength(1);
+  }
+});
+
+it('resolves conventional story formats from the compiler project root (#490)', () => {
+  const src = join(directory, 'src');
+  const folder = join(directory, 'storyformats', 'pinned');
+  mkdirSync(src);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'format.js'), 'window.storyFormat({name:"Spindle",version:"2.0.0",source:"<html>{{STORY_DATA}}</html>"});');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["src"],"formatId":"pinned"}');
+  writeFileSync(join(src, 'story.tw'), ':: Start\n{unknownMacro}\n');
+  expect(cliFrom(src, 'check', '--format=json', 'story.tw').stdout).toContain('SP100');
+});
+
+it('resolves compiler-named media destinations including a name collision (#491)', async () => {
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","bell.wav"]}');
+  const story = join(directory, 'story.tw');
+  const wave = Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000', 'hex');
+  writeFileSync(join(directory, 'bell.wav'), wave);
+  writeFileSync(story, ':: Start\n[[bell]] [[bell 2]] [[missing]]\n:: bell\n');
+  const compiled = await compile({ sources: [story, join(directory, 'bell.wav')], outputMode: 'twee3' });
+  expect(compiled.story.passages.find(p => p.tags.includes('Twine.audio'))?.name).toBe('bell 2');
+  const report = cli('check', '--format=json', 'story.tw');
+  expect(report.stdout.match(/SP300/g)).toHaveLength(1);
+  expect(report.stdout).toContain('missing');
+});
+
+it('formats compiler-listed Twee aliases and reports the compiler spelling (#492)', async () => {
+  const target = join(directory, 'story.txt');
+  writeFileSync(target, '::  Start\n{unknownMacro}\n');
+  symlinkSync('story.txt', join(directory, 'alias.tw'));
+  writeFileSync(join(directory, 'ordinary.tw'), '::  Hall\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["alias.tw","ordinary.tw"]}');
+  expect(cli('check', '--format=json').stdout).toContain('alias.tw');
+  expect(cli('format', '--check').stdout).toContain('alias.tw');
+  expect(await checkFormatting(undefined, directory)).toMatchObject({ needsFormatting: ['alias.tw', 'ordinary.tw'] });
+  expect((await formatFiles(undefined, directory)).formatted).toBe(2);
+  expect(readFileSync(target, 'utf8')).toBe(':: Start\n{unknownMacro}\n');
+});
+
+it('uses the effective compiler StoryData in mixed Twee and HTML sources (#493)', async () => {
+  const story = join(directory, 'story.tw');
+  const source = metadata('Spindle') + '::  Start\n{unknownMacro}\n';
+  writeFileSync(story, source);
+  writeFileSync(join(directory, 'base.html'), '<tw-storydata name="Imported" format="SugarCube" startnode="1">'
+    + '<tw-passagedata pid="1" name="Imported">Hello</tw-passagedata></tw-storydata>');
+  const config = join(directory, 'twee-ts.config.json');
+  writeFileSync(config, '{"sources":["story.tw","base.html"]}');
+  expect(cli('check', '--format=json', 'story.tw').stderr).toContain(skipped);
+  expect(await formatFiles('story.tw', directory)).toMatchObject({ formatted: 0, skipped });
+  expect(readFileSync(story, 'utf8')).toBe(source);
+  writeFileSync(config, '{"sources":["base.html","story.tw"]}');
+  expect(cli('check', '--format=json', 'story.tw').stdout).toContain('SP100');
+  expect((await checkFormatting('story.tw', directory)).needsFormatting).toEqual(['story.tw']);
+});
+
+it.each([['story.tw', true], ['story.tw2', false]])('checks Twee 2 input %s and preserves the legacy header (#494)', async (file, twee2Compat) => {
+  const source = '::  Start\n[[Hall]] {unknownMacro}\n:: Hall [chapter] <200,100>\n';
+  writeFileSync(join(directory, file), source);
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources: [file], twee2Compat }));
+  const report = cli('check', '--format=json');
+  expect(report.stdout).toContain('SP100');
+  expect(report.stdout).not.toMatch(/SP002|SP300/);
+  const formatted = cli('format');
+  expect(formatted.status).toBe(0);
+  expect(formatted.stderr).toContain('Skipped Twee 2 sources');
+  expect(await formatFiles(undefined, directory)).toMatchObject({ formatted: 0, skipped: expect.stringContaining('Twee 2') });
+  expect(readFileSync(join(directory, file), 'utf8')).toBe(source);
 });
 
 it('loads selected standalone JavaScript and ignores excluded JavaScript (#480)', () => {

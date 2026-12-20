@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { discoverMacros } from '@rohal12/spindle/tooling';
 import type { DiscoveredMacro } from '@rohal12/spindle/tooling';
 import { DocumentStore } from './document-store.js';
@@ -15,13 +15,15 @@ import {
   resolveStoryFormat,
   storyDataFormats,
   storyDataFormatVersion,
+  readStoryDataFormat,
+  readStoryDataFormatVersion,
 } from './story-format.js';
 import { readInstalledSpindleVersion, resolveSpindleTarget } from './spindle-version.js';
 import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
-import type { CompilerProject, CompilerSources, TagAliases } from './compiler-project.js';
+import { usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
 export interface WorkspaceModelConfig {
@@ -106,10 +108,10 @@ export class WorkspaceModel extends EventEmitter {
   private readonly diskUri: (uri: string) => string;
   private readonly compareSources: typeof compareSourceUris;
   private compilerOrder = new Map<string, number>();
-  private compilerSources?: CompilerSources;
-  private compilerFormat?: CompilerProject['format'];
-  private _compilerStart?: string;
-  get compilerStart(): string | undefined { return this._compilerStart; }
+  private compilerProject?: CompilerProject;
+  private compilerSources?: ReadonlyMap<string, 'story' | 'script'>;
+  get compilerStart(): string | undefined { return this.compilerProject?.startPassage; }
+  get compilerMedia(): NonNullable<CompilerProject['media']> { return this.compilerProject?.media ?? []; }
   private _tagAliases?: TagAliases;
   get tagAliases(): TagAliases | undefined { return this._tagAliases; }
   /** The version installed under the workspace root, read at startup and on refresh(). */
@@ -219,11 +221,11 @@ export class WorkspaceModel extends EventEmitter {
   /** Update the compiler's passage roles and source order before rebuilding open documents. */
   setCompilerProject(project?: CompilerProject, aliases = project?.tagAliases): void {
     this._tagAliases = aliases;
-    this._compilerStart = project?.startPassage;
-    this.compilerFormat = project?.format;
+    this.compilerProject = project;
     this.compilerSources = project?.sources
       && new Map([...project.sources].map(([path, kind]) => [pathToFileURL(path).href, kind]));
-    this.compilerOrder = new Map([...(this.compilerSources?.keys() ?? [])].map((uri, index) => [uri, index]));
+    this.compilerOrder = new Map([...(project?.sourcePaths?.keys() ?? [])]
+      .map((path, index) => [pathToFileURL(path).href, index]));
     if (this.initialized) {
       this.rebuildAll();
       this.scheduleModelReady();
@@ -266,6 +268,22 @@ export class WorkspaceModel extends EventEmitter {
     return !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
   }
 
+  usesTwee2(uri: string): boolean {
+    const disk = this.diskUri(uri);
+    const path = disk.startsWith('file:') ? fileURLToPath(disk) : disk;
+    const selected = this.compilerProject?.sourcePaths?.get(path) ?? this.sourcePaths?.get(uri) ?? path;
+    return usesTwee2(selected, this.compilerProject);
+  }
+
+  /** Return imported metadata only when its source follows the live authored StoryData. */
+  getEffectiveImportedStoryData(): string | undefined {
+    const imported = this.compilerProject?.importedStoryData;
+    if (!imported) return undefined;
+    const authored = this.passages.getEffectivePassage('StoryData');
+    if (authored && this.compareSources(authored.uri, pathToFileURL(imported.path).href) > 0) return undefined;
+    return imported.text;
+  }
+
   /**
    * The effective story format, or undefined if the project declares none.
    */
@@ -299,11 +317,7 @@ export class WorkspaceModel extends EventEmitter {
 
   /** Index local headers immediately; defer expensive cross-document analysis. */
   private handleDocumentChange(uri: string): void {
-    const text = this.documents.getText(uri);
-    // JS/TS macro sources only feed macro discovery — they hold no passages
-    if (text !== undefined && !this.isMacroSource(uri)) {
-      this.passages.rebuild(uri, text, this.tagAliases);
-    }
+    this.rebuildPassages(uri);
     this.analysisPending = true;
     this.updateStoryFormat();
     this.emit('documentChanged', uri);
@@ -324,16 +338,18 @@ export class WorkspaceModel extends EventEmitter {
 
   /** Rebuild all indices from scratch. */
   private rebuildAll(): void {
-    for (const uri of this.documents.getUris()) {
-      const text = this.documents.getText(uri);
-      if (text !== undefined && !this.isMacroSource(uri)) {
-        this.passages.rebuild(uri, text, this.tagAliases);
-      } else {
-        this.passages.remove(uri);
-      }
-    }
+    for (const uri of this.documents.getUris()) this.rebuildPassages(uri);
     this.analysisPending = true;
     this.ensureCurrent();
+  }
+
+  private rebuildPassages(uri: string): void {
+    const text = this.documents.getText(uri);
+    if (text !== undefined && !this.isMacroSource(uri)) {
+      this.passages.rebuild(uri, text, this.tagAliases, this.usesTwee2(uri));
+    } else {
+      this.passages.remove(uri);
+    }
   }
 
   /** Finish pending cross-document work once, before a feature reads the indices. */
@@ -352,10 +368,11 @@ export class WorkspaceModel extends EventEmitter {
    * that read the analysis indices finish pending analysis through getters.
    */
   private updateStoryFormat(): void {
-    const override = this.compilerFormat;
+    const override = this.compilerProject?.format;
+    const imported = this.getEffectiveImportedStoryData();
     const format = override && !override.isTwine2
       ? { name: override.name, isSpindle: false }
-      : resolveStoryFormat(override ? [override.name] : storyDataFormats(
+      : resolveStoryFormat(override ? [override.name] : imported !== undefined ? [readStoryDataFormat(imported)] : storyDataFormats(
         this.passages.getAllPassages(), uri => this.documents.getText(uri),
       ));
     if (format.name === this.format.name && format.isSpindle === this.format.isSpindle) return;
@@ -443,8 +460,9 @@ export class WorkspaceModel extends EventEmitter {
     this.markup.invalidate();
 
     // The target version only decides whether to warn
-    const version = this.compilerFormat
-      ? this.compilerFormat.version
+    const override = this.compilerProject?.format;
+    const imported = this.getEffectiveImportedStoryData();
+    const version = override ? override.version : imported !== undefined ? readStoryDataFormatVersion(imported)
       : storyDataFormatVersion(this.passages.getAllPassages(), uri => this.documents.getText(uri));
     this._target = resolveSpindleTarget(this.installedVersion, version);
 

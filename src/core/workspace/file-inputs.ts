@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
-import { canDiscoverProjectPath, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile } from './macro-sources.js';
+import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin } from './macro-sources.js';
 import { readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
@@ -20,12 +20,7 @@ export async function resolveFiles(pattern: string, cwd: string, tweeOnly = fals
     const literal = resolve(cwd, path);
     try {
       const stat = statSync(literal);
-      if (stat.isFile()) {
-        if (tweeOnly && (!isTweeFile(literal) || !isTweeFile(realpathSync.native(literal)))) {
-          throw new Error(`Expected a .tw or .twee file: ${literal}`);
-        }
-        return [literal];
-      }
+      if (stat.isFile()) return [literal];
       if (!stat.isDirectory()) throw new Error(`Expected a regular file or directory: ${literal}`);
       // Changing the scan root must not hide excluded ancestor segments.
       return isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)
@@ -51,29 +46,76 @@ export async function resolveInputs(patterns: readonly string[], cwd: string, tw
   return [...new Set(files.flat())];
 }
 
+export interface BatchProject {
+  root: string;
+  compilerProject?: CompilerProject;
+  standalone?: boolean;
+}
+
+/** Assign compiler members to their invoking project before consulting path markers. */
+export async function resolveBatchProject(
+  files: string[], cwd?: string, selectedPaths: Iterable<readonly [string, string]> = [],
+): Promise<BatchProject> {
+  const common = commonDirectory(files);
+  const invokingRoot = cwd && findProjectRoot(cwd);
+  const invokingProject = invokingRoot ? await readCompilerProject(invokingRoot) : undefined;
+  const roots = new Set(files.map(file => {
+    if (invokingProject?.sources?.has(file)) return invokingProject.root;
+    const dir = dirname(file);
+    return findProjectRoot(dir, cwd && isWithin(dir, cwd) ? cwd : common);
+  }));
+  if (roots.size > 1) {
+    throw new Error(`Selection spans multiple story projects. Select files from one project at a time: ${[...roots].sort().join(', ')}`);
+  }
+  const [root] = roots;
+  const compilerProject = root === invokingRoot ? invokingProject : await readCompilerProject(root);
+  const compilerSources = compilerProject?.sources;
+  if (compilerSources) {
+    const macroAliases = new Set([...selectedPaths].filter(([, path]) => isMacroSource(path)).map(([file]) => file));
+    const drafts = files.some(file => !compilerSources.has(file)
+      && (isTweeFile(file) || (!macroAliases.has(file) && !isMacroSource(file))));
+    if (drafts) {
+      if (files.some(file => compilerSources.get(file) === 'story')) {
+        throw new Error('Selection mixes compiler-selected story sources with drafts. Select them separately.');
+      }
+      return { root, standalone: true };
+    }
+  }
+  return { root, compilerProject };
+}
+
 /** Key batch analysis and writes by the real file while retaining its selected path for reports. */
 export async function resolveInputTargets(
   patterns: readonly string[], cwd: string, tweeOnly = false,
-): Promise<{ selected: Map<string, string>; compilerProject?: CompilerProject }> {
+): Promise<{ selected: Map<string, string>; project: BatchProject }> {
   if (patterns.length === 0) {
-    const project = await readCompilerProject(findProjectRoot(cwd));
-    if (project?.sources) {
-      const selected = new Map<string, string>();
-      for (const [path, kind] of project.sources) {
-        if (kind !== 'story') continue;
-        if (tweeOnly && !isTweeFile(path)) throw new Error(`Expected a .tw or .twee file: ${path}`);
-        selected.set(path, path);
-      }
-      return { selected, compilerProject: project };
-    }
-    patterns = [TWEE_SOURCE_GLOB];
+    const root = findProjectRoot(realpathSync.native(cwd));
+    const compilerProject = await readCompilerProject(root);
+    const stories = compilerProject?.sources
+      ? [...compilerProject.sources].filter(([, kind]) => kind === 'story').map(([path]) => path)
+      : (await findProjectFiles(root, TWEE_SOURCE_GLOB)).filter(path => findProjectRoot(dirname(path), root) === root);
+    const selected = new Map(stories.map(path => [path, compilerProject?.sourcePaths?.get(path) ?? path]));
+    return { selected, project: { root, compilerProject } };
   }
+
+  const entries = (await resolveInputs(patterns, cwd, tweeOnly)).map(path => [realpathSync.native(path), path] as const);
+  const selectedPaths = new Map(entries);
+  const project = entries.length > 0
+    ? await resolveBatchProject([...selectedPaths.keys()], realpathSync.native(cwd), entries)
+    : { root: cwd };
+  const compilerSources = project.compilerProject?.sources;
   const targets = new Map<string, string>();
   const sourceType = (path: string) => isTweeFile(path) ? 'story' : isMacroSource(path) ? 'macro' : undefined;
-  for (const path of await resolveInputs(patterns, cwd, tweeOnly)) {
-    const target = realpathSync.native(path);
-    if (tweeOnly && !isTweeFile(target)) throw new Error(`Expected a .tw or .twee file: ${path}`);
+  for (const [target, path] of entries) {
+    const kind = compilerSources?.get(target);
+    if (tweeOnly && (kind ? kind !== 'story' : !isTweeFile(path) || !isTweeFile(target))) {
+      throw new Error(`Expected a .tw or .twee file: ${path}`);
+    }
     const previous = targets.get(target);
+    if (kind) {
+      if (!previous) targets.set(target, path);
+      continue;
+    }
     const previousType = previous && sourceType(previous);
     const type = sourceType(path);
     const conflict = [target, previous].find(other => {
@@ -85,7 +127,7 @@ export async function resolveInputTargets(
     }
     if (!previous || (!previousType && type)) targets.set(target, path);
   }
-  return { selected: targets };
+  return { selected: targets, project };
 }
 
 /** Path relative to `cwd` for files inside it; preserve absolute paths outside it. */

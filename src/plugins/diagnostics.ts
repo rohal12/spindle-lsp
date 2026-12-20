@@ -33,7 +33,7 @@ import { sourceView, viewIndex } from '../core/markup/source-view.js';
 import { widgetSources } from '../core/markup/widgets.js';
 import { lexArguments } from '../core/parsing/argument-lexer.js';
 import { findLinkRuntimeMismatches, findLiteralLinkInterpolations } from '../core/parsing/link-parser.js';
-import { isRuntimePassage, isScriptOrStylesheetPassage } from '../core/parsing/passage-parser.js';
+import { isRuntimePassage, isScriptOrStylesheetPassage, parseCompilerTwee } from '../core/parsing/passage-parser.js';
 import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
 import { unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
 import { ClosingTagEdits } from './closing-tags.js';
@@ -88,7 +88,7 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   const doc = workspace.markup.get(uri);
   if (!doc) return [];
 
-  const diagnostics = [...tweeDiagnostics(doc)];
+  const diagnostics = [...tweeDiagnostics(doc, workspace.usesTwee2(uri))];
   if (doc.passages.length === 0) return diagnostics;
   // A failure in one check still lets the others report. Append outside the
   // guard, without passing an unbounded batch as function arguments.
@@ -134,7 +134,7 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
 const tweeReports = new WeakMap<DocumentMarkup, SpindleDiagnostic[]>();
 
 /** Keep tolerant editor indexing, but do not lose compiler-fatal source errors. */
-function tweeDiagnostics(doc: DocumentMarkup): SpindleDiagnostic[] {
+function tweeDiagnostics(doc: DocumentMarkup, twee2Compat: boolean): SpindleDiagnostic[] {
   const kept = tweeReports.get(doc);
   if (kept) return kept;
   const lines = splitLines(doc.text);
@@ -142,12 +142,11 @@ function tweeDiagnostics(doc: DocumentMarkup): SpindleDiagnostic[] {
   // The tolerant index does not validate optional-block syntax. Let the
   // compiler check every header with delimiters, even when it was indexed;
   // only plain indexed headers can keep the compiler lazy.
-  if (!lines.some((line, i) => /^\uFEFF*::/.test(line) && (!indexed.has(i) || /[[\]{}]/.test(line)))) {
+  if (!twee2Compat && !lines.some((line, i) => /^\uFEFF*::/.test(line) && (!indexed.has(i) || /[[\]{}]/.test(line)))) {
     tweeReports.set(doc, []);
     return [];
   }
-  const { parseTwee } = createCompilerRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-  const diagnostics = parseTwee(doc.text).diagnostics.filter(d => d.level === 'error').map(d => {
+  const diagnostics = parseCompilerTwee(doc.text, twee2Compat).diagnostics.filter(d => d.level === 'error').map(d => {
     const line = Math.min(Math.max((d.line ?? 1) - 1, 0), lines.length - 1);
     return makeDiag({ start: { line, character: 0 }, end: { line, character: lines[line].length } },
       DiagnosticCode.TweeSyntaxError, d.message);
@@ -249,13 +248,14 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   // inferred roles do not add a second missing-destination warning.
   const validationMacros = toolingMacros.map(macro => workspace.macros.hasConfiguredParameters(macro.name) && !workspace.widgets.getEffectiveWidget(macro.name)
     ? { ...macro, widget: undefined } : macro);
+  const media = workspace.compilerMedia.filter(passage => isRuntimePassage(passage) && !destinations.has(passage.name));
   const found = validateStoryMarkup(
-    passages.map((passage, index) => ({
+    [...passages.map((passage, index) => ({
       name: passage.passage.name,
       content: passage.content,
       tags: passage.passage.tags,
       metadata: { 'data-source-file': String(index) },
-    })),
+    })), ...media.map(passage => ({ ...passage, content: '' }))],
     validationMacros,
     // Every malformed tag and pairing error, and the checks of the markup around them
     { tolerant: true },
@@ -291,7 +291,8 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   return {
     effective,
     destinations,
-    getPassageNames: () => passageNames ??= new Set([...effective].filter(isRuntimePassage).map(passage => passage.name)),
+    getPassageNames: () => passageNames ??= new Set([...destinations.values(), ...media]
+      .filter(isRuntimePassage).map(passage => passage.name)),
     diagnosticOwner: missingStoryVariablesOwner(workspace),
     storyVariables: workspace.passages.getStoryVariables(),
     storyTransients: workspace.passages.getStoryTransients(),
@@ -317,16 +318,18 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
   const found = new Map<DocumentMarkup, SpindleDiagnostic[]>();
   const data = workspace.passages.getEffectivePassage('StoryData');
   const implicit = workspace.passages.getEffectivePassage('Start');
+  const imported = workspace.getEffectiveImportedStoryData();
   // Keep the compiler lazy for partial stories without metadata or an omitted
   // entry. The existing runtime-role index proves an ordinary Start usable.
   const configured = workspace.compilerStart;
-  if (!configured && !data && (!implicit || isRuntimePassage(implicit))) return found;
-  const { parseTwee, StoryBuilder, startPassageDiagnostics } = createCompilerRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  if (!configured && !data && imported === undefined && (!implicit || isRuntimePassage(implicit))) return found;
+  const { StoryBuilder, startPassageDiagnostics } = createCompilerRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const builder = new StoryBuilder();
   const sources = new Map(documents.flatMap(doc => doc.passages.map(passage => [passage.passage, passage] as const)));
   // The compiler normalizes passage bodies before decoding special passages.
   // Match by header line so repeated declarations keep their source identity.
-  const parsed = new Map(documents.map(doc => [doc, new Map(parseTwee(doc.text).passages.map(passage => [passage.source?.line, passage]))]));
+  const parsed = new Map(documents.map(doc => [doc, new Map(parseCompilerTwee(doc.text, workspace.usesTwee2(doc.uri))
+    .passages.map(passage => [passage.source?.line, passage]))]));
   // Decoding errors survive replacement: the compiler reads each source,
   // then keeps the last declaration's metadata in its original story slot.
   for (const source of workspace.passages.getAllPassages()) {
@@ -344,6 +347,10 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
       }
       found.set(passage.doc, list);
     }
+  }
+  if (imported !== undefined) builder.add({ name: 'StoryData', tags: [], text: imported }, []);
+  for (const passage of workspace.compilerMedia) {
+    if (!builder.has(passage.name)) builder.add({ ...passage, text: '' }, []);
   }
   const story = builder.build();
   const start = configured ?? (story.twine2.start || 'Start');

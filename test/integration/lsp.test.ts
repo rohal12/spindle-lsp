@@ -1331,6 +1331,62 @@ describe('Integration: LSP server over stdio', () => {
     await session.waitForDiagnostics(uri, hasCode('SP100'), beforeReplace);
   });
 
+  it('refreshes links and symbols on directory-only events below a compiler source root (#495)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["src"]}',
+    });
+    const chapters = join(dir, 'src', 'chapters');
+    mkdirSync(chapters, { recursive: true });
+    writeFileSync(join(dir, 'src', 'story.tw'), ':: Start\n[[Hall]] {unknownMacro}\n');
+    writeFileSync(join(chapters, 'hall.tw'), ':: Hall\n');
+    const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const story = uriFor(join(dir, 'src'), 'story.tw');
+    expect(await session.waitForDiagnostics(story, hasCode('SP100'))).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'SP300' }),
+    ]));
+    expect(session.watchers).toContainEqual({
+      globPattern: { baseUri: pathToFileURL(dir).href, pattern: 'src/**/*' }, kind: 5,
+    });
+    const hall = () => session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: 'Hall' });
+    expect(await hall()).toHaveLength(1);
+
+    const beforeDelete = session.publishes.length;
+    rmSync(chapters, { recursive: true });
+    await watchedFileChanged(session, pathToFileURL(chapters).href, 3);
+    await session.waitForDiagnostics(story, hasCode('SP300'), beforeDelete);
+    expect(await hall()).toEqual([]);
+
+    const beforeCreate = session.publishes.length;
+    mkdirSync(chapters);
+    writeFileSync(join(chapters, 'hall.tw'), ':: Hall\n');
+    await watchedFileChanged(session, pathToFileURL(chapters).href, 1);
+    await session.waitForDiagnostics(story, items => hasCode('SP100')(items) && !hasCode('SP300')(items), beforeCreate);
+    expect(await hall()).toHaveLength(1);
+  });
+
+  it('uses compiler Twee 2 passage names at their authored locations (#494)', async () => {
+    const source = ':: Start\n[[Hall]] {unknownMacro}\n:: Hall [chapter] <200,100>\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw2"]}',
+      'story.tw2': source,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw2');
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(diagnostics.map(d => d.code)).not.toContain('SP002');
+    expect(diagnostics.map(d => d.code)).not.toContain('SP300');
+    const atLink = { textDocument: { uri }, position: { line: 1, character: 3 } };
+    expect(await session.conn.sendRequest('textDocument/definition', atLink)).toMatchObject({
+      uri, range: { start: { line: 2, character: 0 }, end: { line: 2, character: source.split('\n')[2].length } },
+    });
+    await didOpen(session, uri, source);
+    expect(await session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    })).toEqual([]);
+  });
+
   it('refreshes the editor format gate when an external local format changes (#477)', async () => {
     const parent = makeTempWorkspace();
     const dir = join(parent, 'project');
