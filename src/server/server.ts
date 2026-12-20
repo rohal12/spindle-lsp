@@ -24,7 +24,10 @@ import { allPlugins } from '../plugins/index.js';
 import type { SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
-import { COMPILER_CONFIG_FILENAME, compilerSourcePaths, readCompilerConfig } from '../core/workspace/compiler-project.js';
+import {
+  COMPILER_CONFIG_FILENAME, COMPILER_SCRIPT_GLOB, isCompilerScript, readCompilerProject, TWEE_SOURCE_GLOB,
+  type CompilerSources,
+} from '../core/workspace/compiler-project.js';
 import { spindleWorkspaceManifests, unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
 import {
   MACRO_SOURCE_GLOB,
@@ -38,7 +41,7 @@ import {
 } from '../core/workspace/macro-sources.js';
 
 const SOURCE_WATCH_PATTERNS = [
-  '**/*.tw', '**/*.twee', MACRO_SOURCE_GLOB,
+  TWEE_SOURCE_GLOB, MACRO_SOURCE_GLOB,
   '**/spindle.config.*', '**/*twee-config.*', `**/{package.json,.git,${COMPILER_CONFIG_FILENAME}}`,
 ];
 const SPINDLE_MANIFEST = 'node_modules/@rohal12/spindle/package.json';
@@ -124,7 +127,8 @@ export function startServer(args: string[]): void {
   let compilerWatchers: FileSystemWatcher[] = [];
   let manifestWatcher: Promise<Disposable | undefined> | undefined;
   let workspaceManifests: ReturnType<typeof spindleWorkspaceManifests> = [];
-  let compilerPaths: ReadonlySet<string> | undefined;
+  let compilerPaths: CompilerSources | undefined;
+  let compilerInputs = new Set<string>();
   let startupWarning: string | undefined;
   let scanRevision = 0;
   let rescanPending = false;
@@ -260,19 +264,22 @@ export function startServer(args: string[]): void {
     void Promise.all([projectWatcher, previous]).then(([, registration]) => registration?.dispose());
   }
 
-  function watchCompilerSources(sources: readonly string[], paths: ReadonlySet<string> | undefined): void {
+  function watchCompilerSources(): void {
     if (!watchRelativePaths || !realProjectRoot) return;
     const root = realProjectRoot;
     const outsideProject = (path: string) => !isWithin(path, root);
-    const inputs = [...new Set(sources.filter(source => source !== '-').map(source => resolve(source)))].filter(outsideProject);
-    const extraFiles = [...(paths ?? [])].filter(path => outsideProject(path) && !inputs.some(input => isWithin(path, input)));
+    const inputs = [...compilerInputs];
+    const extraFiles = [...(compilerPaths?.keys() ?? [])]
+      .filter(path => outsideProject(path) && !inputs.some(input => isWithin(path, input) && outsideProject(input)));
     const watcher = (path: string, pattern: string): FileSystemWatcher => ({
       globPattern: { baseUri: fsPathToUri(dirname(path)), pattern },
     });
     const watchers = [
       ...inputs.flatMap(path => {
         const name = escape(basename(path));
-        return [watcher(path, name), watcher(path, `${name}/**/*.{tw,twee}`)];
+        // The global source globs already cover descendants inside the root.
+        return [watcher(path, name), ...(outsideProject(path) ? [TWEE_SOURCE_GLOB, COMPILER_SCRIPT_GLOB]
+          .map(pattern => watcher(path, `${name}/${pattern}`)) : [])];
       }),
       ...extraFiles.map(path => watcher(path, escape(basename(path)))),
     ];
@@ -290,13 +297,6 @@ export function startServer(args: string[]): void {
     })));
     manifestWatcher = watchers.length > 0 ? registerWatchers(watchers) : undefined;
     void Promise.all([manifestWatcher, previous]).then(([, registration]) => registration?.dispose());
-  }
-
-  async function scanProject(root: string | undefined) {
-    const config = root ? readCompilerConfig(root) : null;
-    const compilerPaths = await compilerSourcePaths(config);
-    const paths = root ? await findProjectSources(root, compilerPaths) : [];
-    return { paths, compilerPaths, aliases: config?.tagAliases, inputs: config?.sources ?? [] };
   }
 
   connection.onInitialized(() => {
@@ -382,7 +382,7 @@ export function startServer(args: string[]): void {
     const realDirectory = target ? dirname(target) : realPath(directory) ?? directory;
     if (isInOtherWorkspace(target ?? realDirectory, realWorkspaceRoot, true)) return false;
     if (compilerPaths?.has(target ?? fsPath)) return true;
-    if (compilerPaths && isTweeFile(fsPath)) return false;
+    if (compilerPaths && (isTweeFile(fsPath) || isMacroSource(fsPath))) return false;
     if (realDirectory !== directory && isWithin(directory, workspaceRoot)
       && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
     return findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
@@ -390,8 +390,8 @@ export function startServer(args: string[]): void {
 
   /** Match automatic discovery when an editor buffer no longer owns a source. */
   function canDiscoverWorkspaceFile(fsPath: string): boolean {
-    if (compilerPaths && isStorySource(fsPath)) {
-      return compilerPaths.has(fsPath) && isRegularFile(fsPath) && belongsToModel(fsPath);
+    if (compilerPaths) {
+      return compilerPaths.has(fsPath) && belongsToModel(fsPath);
     }
     return (isTweeFile(fsPath) || isMacroSource(fsPath))
       && (!realProjectRoot || isWithin(fsPath, realProjectRoot))
@@ -458,7 +458,8 @@ export function startServer(args: string[]): void {
   // --- File watcher events ---
 
   function isStorySource(fsPath: string): boolean {
-    return isTweeFile(fsPath) || compilerPaths?.has(fsPath) === true;
+    const kind = compilerPaths?.get(fsPath);
+    return kind ? kind === 'story' : isTweeFile(fsPath);
   }
 
   function readDiskSource(uri: string, fsPath: string): string | undefined {
@@ -512,10 +513,16 @@ export function startServer(args: string[]): void {
     const revision = ++scanRevision;
     rescanPending = true;
     try {
-      const scan = await scanProject(realProjectRoot);
+      const root = realProjectRoot;
+      const project = root ? await readCompilerProject(root) : undefined;
+      const paths = root ? await findProjectSources(root, project?.sources) : [];
       if (revision !== scanRevision) return;
-      compilerPaths = scan.compilerPaths;
-      watchCompilerSources(scan.inputs, compilerPaths);
+      compilerPaths = project?.sources;
+      compilerInputs = new Set((project?.inputs ?? []).filter(input => input !== '-').flatMap(input => {
+        const target = realPath(input);
+        return target ? [resolve(input), target] : [resolve(input)];
+      }));
+      watchCompilerSources();
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
         const identity = documentIdentities.get(uri);
@@ -531,15 +538,16 @@ export function startServer(args: string[]): void {
         if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
       }
       const initialContents = new Map<string, string>();
-      for (const path of scan.paths) {
+      for (const path of paths) {
         const uri = fsPathToUri(path);
-        if (editorUris.has(uri) || workspace.documents.has(uri) || !canDiscoverWorkspaceFile(path)) continue;
+        if (editorUris.has(uri) || !canDiscoverWorkspaceFile(path)) continue;
         const text = readDiskSource(uri, path);
-        if (text === undefined) continue;
-        if (workspace.initialized) workspace.documents.update(uri, text);
+        if (text === workspace.documents.getText(uri)) continue;
+        if (text === undefined) workspace.documents.close(uri);
+        else if (workspace.initialized) workspace.documents.update(uri, text);
         else initialContents.set(uri, text);
       }
-      workspace.setCompilerProject(scan.aliases, compilerPaths);
+      workspace.setCompilerProject(project);
       if (!workspace.initialized) {
         console.error('[spindle-lsp] scanned', initialContents.size, 'files from root:', realProjectRoot ?? 'undefined');
         workspace.initialize(initialContents);
@@ -596,7 +604,7 @@ export function startServer(args: string[]): void {
         continue;
       }
 
-      if (compilerPaths && isStorySource(fsPath)) {
+      if (compilerPaths && (compilerPaths.has(fsPath) || isTweeFile(fsPath) || isCompilerScript(fsPath) || compilerInputs.has(fsPath))) {
         const target = realPath(fsPath);
         const selected = target !== undefined && compilerPaths.has(target);
         if (change.type !== FileChangeType.Changed || !selected) rootsChanged = true;

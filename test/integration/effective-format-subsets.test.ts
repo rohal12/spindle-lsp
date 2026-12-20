@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -73,6 +73,127 @@ it('uses compiler-selected Twee context and resolves script aliases without rewr
     expect(JSON.stringify(result.content)).toContain('Unknown macro {unknownMacro}.');
     expect(JSON.stringify(result.content)).not.toContain('Unknown macro {customHello}.');
   });
+});
+
+it.each(['SugarCube', 'Spindle'])('gates edits using the compiler-selected %s format (#477)', async name => {
+  const formats = join(directory, 'formats');
+  const folder = join(formats, 'pinned');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'format.js'), `window.storyFormat(${JSON.stringify({
+    name, version: '2.0.0', source: '<html><head></head><body>{{STORY_DATA}}</body></html>',
+  })});`);
+  const story = join(directory, 'story.tw');
+  writeFileSync(story, ':: StoryTitle\nTest\n' + metadata(name === 'Spindle' ? 'SugarCube' : 'Spindle')
+    + '::  Start\n{unknownMacro}\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({
+    sources: ['story.tw'], formatId: 'pinned', formatPaths: ['formats'],
+  }));
+  const config = loadConfig(directory)!;
+  expect((await compile({ ...config, sources: config.sources!, noRemote: true })).format?.name).toBe(name);
+  const checked = cli('check', '--format=json', 'story.tw');
+  const formatted = cli('format', '--check', 'story.tw');
+  if (name === 'Spindle') {
+    expect(checked.stdout).toContain('SP100');
+    expect(formatted.stdout).toContain('story.tw');
+  } else {
+    expect(checked.stderr).toContain(skipped);
+    expect(formatted.stderr).toContain(skipped);
+  }
+});
+
+it('blocks formatting when compiler-selected metadata cannot be read (#478)', async () => {
+  const source = '::  Start\n';
+  const story = join(directory, 'story.tw');
+  const meta = join(directory, 'meta.tw');
+  writeFileSync(story, source);
+  writeFileSync(meta, metadata('SugarCube'));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","meta.tw"]}');
+  expect(cli('format', '--check', 'story.tw').stderr).toContain(skipped);
+
+  const preload = join(directory, 'deny-meta.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { resolve } from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    for (const method of ['openSync', 'readFileSync']) {
+      const original = fs[method];
+      fs[method] = (file, ...args) => {
+        if (typeof file === 'string' && resolve(file) === ${JSON.stringify(meta)}) {
+          throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        }
+        return original(file, ...args);
+      };
+    }
+    syncBuiltinESMExports();
+  `);
+  const result = spawnSync(process.execPath, ['--import', preload, dist.executable, 'format', 'story.tw'], {
+    cwd: directory, encoding: 'utf8',
+  });
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain(`Cannot determine the story format: ${meta}`);
+  await withMcp(async client => {
+    const response = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
+    expect(response.isError).toBe(true);
+    expect(JSON.stringify(response.content)).toContain('Cannot determine the story format');
+  }, ['--import', preload]);
+  expect(readFileSync(story, 'utf8')).toBe(source);
+});
+
+it('uses compiler sources for implicit CLI and MCP selections, including case-variant Twee files (#479, #482)', async () => {
+  mkdirSync(join(directory, 'src'));
+  writeFileSync(join(directory, 'src', 'story.tw'), '::  Start\n{unknownMacro}\n[[Hall]]\n');
+  writeFileSync(join(directory, 'src', 'hall.TwEE'), ':: Hall\n');
+  writeFileSync(join(directory, 'z-draft.tw'), metadata('SugarCube'));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["src"]}');
+  const checked = cli('check', '--format=json');
+  expect(checked.stdout).toContain('SP100');
+  expect(checked.stdout).not.toContain('SP300');
+  expect(cli('format', '--check').stdout).toContain(join('src', 'story.tw'));
+  expect(cli('format', '--check', 'z-draft.tw').stderr).toContain(skipped);
+  await withMcp(async client => {
+    const check = await client.callTool({ name: 'spindle_check', arguments: {} });
+    expect(JSON.stringify(check.content)).toContain('SP100');
+    expect(JSON.stringify(check.content)).not.toContain('SP300');
+    for (const name of ['spindle_format_check', 'spindle_format']) {
+      const response = await client.callTool({ name, arguments: {} });
+      expect(response.isError).toBeFalsy();
+      const output = JSON.parse((response.content as { text: string }[])[0].text);
+      expect(output.needsFormatting ?? output.files).toEqual([join('src', 'story.tw')]);
+    }
+  });
+  expect(readFileSync(join(directory, 'z-draft.tw'), 'utf8')).toBe(metadata('SugarCube'));
+});
+
+it('loads selected standalone JavaScript and ignores excluded JavaScript (#480)', () => {
+  mkdirSync(join(directory, 'project'));
+  const selected = 'project/story.tw';
+  writeFileSync(join(directory, selected), ':: Start\n{excludedMacro}\n{externalMacro}\n');
+  writeFileSync(join(directory, 'project', 'exclude.js'), 'Story.defineMacro({name:"excludedMacro"});');
+  writeFileSync(join(directory, 'shared.JS'), 'Story.defineMacro({name:"externalMacro"});');
+  writeFileSync(join(directory, 'project', 'twee-ts.config.json'), '{"sources":[".","../shared.JS"],"exclude":["exclude.js"]}');
+  const checked = cli('check', '--format=json', selected);
+  expect(checked.stdout).toContain('Unknown macro {excludedMacro}');
+  expect(checked.stdout).not.toContain('Unknown macro {externalMacro}');
+});
+
+it('preserves hard-linked files when formatting in place (#483)', async () => {
+  const story = join(directory, 'story.tw');
+  const alias = join(directory, 'second.tw');
+  const source = '::  Start\n';
+  writeFileSync(story, source);
+  linkSync(story, alias);
+  expect(cli('format', '--check', 'story.tw').status).toBe(1);
+  const result = cli('format', 'story.tw');
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain('multiple hard links');
+  await withMcp(async client => {
+    const response = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
+    expect(response.isError).toBe(true);
+    expect(JSON.stringify(response.content)).toContain('multiple hard links');
+  });
+  expect(readFileSync(story, 'utf8')).toBe(source);
+  expect(readFileSync(alias, 'utf8')).toBe(source);
+  expect(statSync(story).ino).toBe(statSync(alias).ino);
 });
 
 it('includes effects from an explicitly selected JavaScript alias (#470)', () => {

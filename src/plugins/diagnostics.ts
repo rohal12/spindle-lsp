@@ -319,7 +319,8 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
   const implicit = workspace.passages.getEffectivePassage('Start');
   // Keep the compiler lazy for partial stories without metadata or an omitted
   // entry. The existing runtime-role index proves an ordinary Start usable.
-  if (!data && (!implicit || isRuntimePassage(implicit))) return found;
+  const configured = workspace.compilerStart;
+  if (!configured && !data && (!implicit || isRuntimePassage(implicit))) return found;
   const { parseTwee, StoryBuilder, startPassageDiagnostics } = createCompilerRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const builder = new StoryBuilder();
   const sources = new Map(documents.flatMap(doc => doc.passages.map(passage => [passage.passage, passage] as const)));
@@ -345,17 +346,19 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
     }
   }
   const story = builder.build();
-  const entry = workspace.passages.getEffectivePassage(story.twine2.start || 'Start');
+  const start = configured ?? (story.twine2.start || 'Start');
+  const entry = workspace.passages.getEffectivePassage(start);
   // Partial editor workspaces need not yet have Start. A source-present
   // implicit Start must still be checked for compiler omission.
-  const owner = story.twine2.start ? workspace.passages.getEffectivePassage('StoryData') : entry;
-  const markup = owner && sources.get(owner);
+  const owner = configured ? entry ?? data ?? implicit : story.twine2.start ? data : entry;
+  const markup = (owner && sources.get(owner))
+    ?? (configured ? documents.find(doc => doc.passages.length > 0)?.passages[0] : undefined);
   if (markup) {
     const diagnostics = found.get(markup.doc) ?? [];
     const compiled = entry && workspace.tagAliases
       ? { ...story, passages: story.passages.map(p => p.name === entry.name ? { ...p, tags: entry.tags ?? [] } : p) }
       : story;
-    diagnostics.push(...startPassageDiagnostics(compiled).map(d =>
+    diagnostics.push(...startPassageDiagnostics(compiled, start).map(d =>
       makeDiag(markup.passage.nameRange, DiagnosticCode.MissingEntryPassage, d.message)));
     found.set(markup.doc, diagnostics);
   }

@@ -21,7 +21,7 @@ import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
-import type { TagAliases } from './compiler-project.js';
+import type { CompilerProject, CompilerSources, TagAliases } from './compiler-project.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
 export interface WorkspaceModelConfig {
@@ -34,7 +34,7 @@ export interface WorkspaceModelConfig {
   /** Selected paths can classify a physical batch source by its explicit alias. */
   sourcePaths?: ReadonlyMap<string, string>;
   tagAliases?: TagAliases;
-  compilerPaths?: ReadonlySet<string>;
+  compilerProject?: CompilerProject;
   /** The disk identity of an open editor buffer. */
   diskUri?(uri: string): string;
 }
@@ -87,7 +87,7 @@ export class WorkspaceModel extends EventEmitter {
   /** True after initialize() has completed (full workspace scan done). */
   initialized = false;
 
-  /** The story format declared by StoryData, updated with the passages. */
+  /** The effective story format, updated with the compiler project and passages. */
   private format: StoryFormat = UNDECLARED_STORY_FORMAT;
 
   /**
@@ -106,12 +106,14 @@ export class WorkspaceModel extends EventEmitter {
   private readonly diskUri: (uri: string) => string;
   private readonly compareSources: typeof compareSourceUris;
   private compilerOrder = new Map<string, number>();
+  private compilerSources?: CompilerSources;
+  private compilerFormat?: CompilerProject['format'];
+  private _compilerStart?: string;
+  get compilerStart(): string | undefined { return this._compilerStart; }
   private _tagAliases?: TagAliases;
   get tagAliases(): TagAliases | undefined { return this._tagAliases; }
   /** The version installed under the workspace root, read at startup and on refresh(). */
   private installedVersion: string | undefined;
-  /** The `format-version` StoryData declares. */
-  private declaredVersion: string | undefined;
 
   private analysisPending = false;
 
@@ -135,7 +137,7 @@ export class WorkspaceModel extends EventEmitter {
       return (this.compilerOrder.get(a) ?? fallback) - (this.compilerOrder.get(b) ?? fallback)
         || compareSourceUris(a, b);
     };
-    this.setCompilerProject(config?.tagAliases, config?.compilerPaths);
+    this.setCompilerProject(config?.compilerProject, config?.tagAliases);
     this.passages = new PassageIndex(this.compareSources);
     this._macros = new MacroRegistry();
     this.macros.onChange = () => this.markup?.invalidate();
@@ -215,9 +217,13 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   /** Update the compiler's passage roles and source order before rebuilding open documents. */
-  setCompilerProject(aliases?: TagAliases, paths?: ReadonlySet<string>): void {
+  setCompilerProject(project?: CompilerProject, aliases = project?.tagAliases): void {
     this._tagAliases = aliases;
-    this.compilerOrder = new Map([...(paths ?? [])].map((path, index) => [pathToFileURL(path).href, index]));
+    this._compilerStart = project?.startPassage;
+    this.compilerFormat = project?.format;
+    this.compilerSources = project?.sources
+      && new Map([...project.sources].map(([path, kind]) => [pathToFileURL(path).href, kind]));
+    this.compilerOrder = new Map([...(this.compilerSources?.keys() ?? [])].map((uri, index) => [uri, index]));
     if (this.initialized) {
       this.rebuildAll();
       this.scheduleModelReady();
@@ -252,15 +258,16 @@ export class WorkspaceModel extends EventEmitter {
 
   /** Whether the document is indexed as a standalone JS/TS macro source. */
   isMacroSource(uri: string): boolean {
+    const disk = this.diskUri(uri);
+    const kind = this.compilerSources?.get(disk);
+    if (kind) return kind === 'script';
     const selected = this.sourcePaths?.get(uri);
     if (selected) return isMacroSource(selected);
-    const disk = this.diskUri(uri);
-    return !this.compilerOrder.has(disk) && !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
+    return !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
   }
 
   /**
-   * The story format named by the project's StoryData passage (trimmed), or
-   * undefined if no StoryData passage names one.
+   * The effective story format, or undefined if the project declares none.
    */
   get storyFormat(): string | undefined {
     this.ensureCurrent();
@@ -268,10 +275,8 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   /**
-   * Whether Spindle semantics apply to this project. False only if a
-   * StoryData passage names another story format (SugarCube, Harlowe, ...)
-   * and none names Spindle; a missing or unreadable StoryData counts as
-   * Spindle.
+   * Whether Spindle semantics apply to this project. Projects without a
+   * format declaration use Spindle by default.
    */
   isSpindleProject(): boolean {
     this.ensureCurrent();
@@ -323,6 +328,8 @@ export class WorkspaceModel extends EventEmitter {
       const text = this.documents.getText(uri);
       if (text !== undefined && !this.isMacroSource(uri)) {
         this.passages.rebuild(uri, text, this.tagAliases);
+      } else {
+        this.passages.remove(uri);
       }
     }
     this.analysisPending = true;
@@ -345,10 +352,12 @@ export class WorkspaceModel extends EventEmitter {
    * that read the analysis indices finish pending analysis through getters.
    */
   private updateStoryFormat(): void {
-    const format = resolveStoryFormat(storyDataFormats(
-      this.passages.getAllPassages(),
-      (uri) => this.documents.getText(uri),
-    ));
+    const override = this.compilerFormat;
+    const format = override && !override.isTwine2
+      ? { name: override.name, isSpindle: false }
+      : resolveStoryFormat(override ? [override.name] : storyDataFormats(
+        this.passages.getAllPassages(), uri => this.documents.getText(uri),
+      ));
     if (format.name === this.format.name && format.isSpindle === this.format.isSpindle) return;
     this.format = format;
     this.emit('storyFormatChanged', format);
@@ -376,7 +385,9 @@ export class WorkspaceModel extends EventEmitter {
       if (!text) continue;
 
       if (this.isMacroSource(uri)) {
-        for (const macro of discoverMacros(text)) found.push(macro);
+        if (!this.compilerSources || this.compilerSources.get(this.diskUri(uri)) === 'script') {
+          for (const macro of discoverMacros(text)) found.push(macro);
+        }
         continue;
       }
 
@@ -432,8 +443,10 @@ export class WorkspaceModel extends EventEmitter {
     this.markup.invalidate();
 
     // The target version only decides whether to warn
-    this.declaredVersion = storyDataFormatVersion(this.passages.getAllPassages(), (uri) => this.documents.getText(uri));
-    this._target = resolveSpindleTarget(this.installedVersion, this.declaredVersion);
+    const version = this.compilerFormat
+      ? this.compilerFormat.version
+      : storyDataFormatVersion(this.passages.getAllPassages(), uri => this.documents.getText(uri));
+    this._target = resolveSpindleTarget(this.installedVersion, version);
 
     // Declarations use the indexed passage body, including compact boundaries.
     const declarations = (name: string) => {

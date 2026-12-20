@@ -7,6 +7,7 @@ import { readStoryData } from './story-data.js';
 import { findProjectFiles, findProjectRoot } from './macro-sources.js';
 import { readInstalledSpindleVersion, resolveSpindleTarget } from './spindle-version.js';
 import type { SpindleTarget } from './spindle-version.js';
+import { TWEE_SOURCE_GLOB } from './compiler-project.js';
 
 /**
  * The story format a project declares in its Twee 3 StoryData passage
@@ -152,7 +153,7 @@ export async function findStoryFormat(texts: Iterable<string>, dir: string): Pro
   if (own.hasStoryData) return { name: own.name, isSpindle: own.isSpindle };
 
   const projectTexts: string[] = [];
-  for (const file of await findProjectFiles(findProjectRoot(dir), '**/*.{tw,twee}')) {
+  for (const file of await findProjectFiles(findProjectRoot(dir), TWEE_SOURCE_GLOB)) {
     try {
       projectTexts.push(stripBom(readRegularFile(file)));
     } catch {
@@ -183,7 +184,7 @@ export async function findSpindleTarget(texts: Iterable<string>, dir: string): P
   let version = storyFormatVersionOfTexts(own);
   if (version === undefined && !storyFormatOfTexts(own).hasStoryData) {
     const projectTexts: string[] = [];
-    for (const file of await findProjectFiles(findProjectRoot(dir), '**/*.{tw,twee}')) {
+    for (const file of await findProjectFiles(findProjectRoot(dir), TWEE_SOURCE_GLOB)) {
       try {
         projectTexts.push(readRegularFile(file));
       } catch {

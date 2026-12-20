@@ -271,6 +271,12 @@ function preserveEntryPassage(
   workspace: WorkspaceModel,
   addEdit: (uri: string, range: Range, text: string) => void,
 ): void {
+  if (workspace.compilerStart) {
+    if (oldName === workspace.compilerStart) {
+      throw new RenameError('Cannot rename the configured starting passage. Update startPassage in twee-ts.config.json along with the passage name.');
+    }
+    return;
+  }
   const declarations = workspace.passages.getPassages('StoryData');
   const effective = declarations.at(-1);
   if (!effective) {

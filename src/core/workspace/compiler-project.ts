@@ -7,28 +7,77 @@ import { isRegularFile } from './regular-files.js';
 const requireCompiler = createCompilerRequire(import.meta.url);
 
 export const COMPILER_CONFIG_FILENAME = 'twee-ts.config.json';
+export const TWEE_SOURCE_GLOB = '**/*.{[tT][wW],[tT][wW][eE][eE]}';
+export const COMPILER_SCRIPT_GLOB = '**/*.[jJ][sS]';
 export type TagAliases = NonNullable<TweeTsConfig['tagAliases']>;
+export type CompilerSources = ReadonlyMap<string, 'story' | 'script'>;
+
+export interface CompilerProject {
+  root: string;
+  sources?: CompilerSources;
+  inputs: readonly string[];
+  tagAliases?: TagAliases;
+  startPassage?: string;
+  format?: { name: string; isTwine2: boolean; version?: string };
+}
 
 /** Whether a path names a Twee story source. */
 export function isTweeFile(path: string): boolean {
-  return path.endsWith('.tw') || path.endsWith('.twee');
+  return /\.tw(?:ee)?$/i.test(path);
 }
 
-export function readCompilerConfig(root: string): TweeTsConfig | null {
+export function isCompilerScript(path: string): boolean {
+  return /\.js$/i.test(path);
+}
+
+export async function readCompilerProject(root: string): Promise<CompilerProject | undefined> {
   const file = join(root, COMPILER_CONFIG_FILENAME);
-  if (!lstatSync(file, { throwIfNoEntry: false })) return null;
+  if (!lstatSync(file, { throwIfNoEntry: false })) return undefined;
   if (!isRegularFile(file)) throw new Error(`Expected a regular file: ${file}`);
-  const { loadConfigFile } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-  return loadConfigFile(file);
-}
+  const { compile, loadConfigFile, TweeTsError } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  const config = loadConfigFile(file);
+  let sources: Map<string, 'story' | 'script'> | undefined;
+  if (config.sources) {
+    const { stats, diagnostics } = await compile({ sources: config.sources, exclude: config.exclude, outputMode: 'twee3' });
+    const output = config.output && config.output !== '-' ? sourceIdentity(config.output) : undefined;
+    sources = new Map();
+    for (const path of stats.files) {
+      if (!isTweeFile(path) && !isCompilerScript(path)) continue;
+      const identity = sourceIdentity(path);
+      if (identity !== output) sources.set(identity, isTweeFile(path) ? 'story' : 'script');
+    }
+    // An unreadable story can contain effective StoryData. File diagnostics
+    // also name sources that failed before the compiler could list them.
+    for (const { file, line } of diagnostics) {
+      if (!file || line !== undefined || !isTweeFile(file)) continue;
+      const identity = sourceIdentity(file);
+      if (identity !== output && !sources.has(identity)) sources.set(identity, 'story');
+    }
+  }
 
-/** Use the compiler's input list, with an output mode that needs no story format. */
-export async function compilerSourcePaths(config: TweeTsConfig | null): Promise<Set<string> | undefined> {
-  if (!config?.sources) return undefined;
-  const { compile } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-  const { stats } = await compile({ sources: config.sources, exclude: config.exclude, outputMode: 'twee3' });
-  const output = config.output && config.output !== '-' ? sourceIdentity(config.output) : undefined;
-  return new Set(stats.files.filter(isTweeFile).map(sourceIdentity).filter(file => file !== output));
+  let format: CompilerProject['format'];
+  if (config.formatId) {
+    // Ask the compiler to resolve the ID (including pinned folder names).
+    // Use a small in-memory story and let the compiler consult local/cache
+    // candidates without downloading formats while editing or checking files.
+    try {
+      const result = await compile({
+        sources: [{ filename: 'format-probe.tw', content: ':: StoryTitle\nFormat probe\n\n:: Start\n' }],
+        formatId: config.formatId,
+        formatPaths: config.formatPaths,
+        formatUrls: config.formatUrls,
+        formatIndices: config.formatIndices,
+        useTweegoPath: config.useTweegoPath,
+        useDefaultFormatIndices: config.useDefaultFormatIndices,
+        noRemote: true,
+      });
+      format = result.format;
+    } catch (error) {
+      if (!(error instanceof TweeTsError) || error.code !== 'BUILD_FAILED') throw error;
+    }
+    format ??= { name: config.formatId, isTwine2: false };
+  }
+  return { root, sources, inputs: config.sources ?? [], tagAliases: config.tagAliases, startPassage: config.startPassage || undefined, format };
 }
 
 function sourceIdentity(file: string): string {

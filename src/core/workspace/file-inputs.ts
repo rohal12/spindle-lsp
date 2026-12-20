@@ -1,7 +1,8 @@
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
-import { canDiscoverProjectPath, findProjectFiles, isExcludedProjectFile, isMacroSource, isTweeFile } from './macro-sources.js';
+import { canDiscoverProjectPath, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile } from './macro-sources.js';
+import { readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
 
@@ -28,7 +29,7 @@ export async function resolveFiles(pattern: string, cwd: string, tweeOnly = fals
       if (!stat.isDirectory()) throw new Error(`Expected a regular file or directory: ${literal}`);
       // Changing the scan root must not hide excluded ancestor segments.
       return isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)
-        ? [] : findProjectFiles(literal, '**/*.{tw,twee}');
+        ? [] : findProjectFiles(literal, TWEE_SOURCE_GLOB);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
@@ -53,7 +54,20 @@ export async function resolveInputs(patterns: readonly string[], cwd: string, tw
 /** Key batch analysis and writes by the real file while retaining its selected path for reports. */
 export async function resolveInputTargets(
   patterns: readonly string[], cwd: string, tweeOnly = false,
-): Promise<Map<string, string>> {
+): Promise<{ selected: Map<string, string>; compilerProject?: CompilerProject }> {
+  if (patterns.length === 0) {
+    const project = await readCompilerProject(findProjectRoot(cwd));
+    if (project?.sources) {
+      const selected = new Map<string, string>();
+      for (const [path, kind] of project.sources) {
+        if (kind !== 'story') continue;
+        if (tweeOnly && !isTweeFile(path)) throw new Error(`Expected a .tw or .twee file: ${path}`);
+        selected.set(path, path);
+      }
+      return { selected, compilerProject: project };
+    }
+    patterns = [TWEE_SOURCE_GLOB];
+  }
   const targets = new Map<string, string>();
   const sourceType = (path: string) => isTweeFile(path) ? 'story' : isMacroSource(path) ? 'macro' : undefined;
   for (const path of await resolveInputs(patterns, cwd, tweeOnly)) {
@@ -71,7 +85,7 @@ export async function resolveInputTargets(
     }
     if (!previous || (!previousType && type)) targets.set(target, path);
   }
-  return targets;
+  return { selected: targets };
 }
 
 /** Path relative to `cwd` for files inside it; preserve absolute paths outside it. */
