@@ -46,6 +46,8 @@ describe('computeDocumentLinks', () => {
       expect(targets()).toEqual(['file:///z.tw#L3', undefined]);
       ws.documents.update('file:///z.tw', ':: Other\ntext\n\n:: Target\nnew line');
       expect(targets()).toEqual(['file:///z.tw#L4', undefined]);
+      ws.documents.update('file:///z.tw', ':: Target [Twine.private]\nprivate replacement');
+      expect(targets()).toEqual([undefined, undefined]);
       ws.documents.close('file:///z.tw');
       expect(targets()).toEqual(['file:///a.tw#L3', undefined]);
       ws.documents.update('file:///a.tw', ':: Start\n[[Target]] [[Missing]]');

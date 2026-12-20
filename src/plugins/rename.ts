@@ -3,6 +3,7 @@ import type { Passage, Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { normalizeStoryData, readStoryData } from '../core/workspace/story-data.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
+import { workspaceEdit } from '../core/plugin/workspace-edit.js';
 import { lexJs, parseBoundVariable, parseCode, parseDeclarations, passagePieces, pieceOffset, type Piece, type BoundVariable } from '@rohal12/spindle/tooling';
 import { collectVariableReferences } from '../core/parsing/executable-refs.js';
 import { sourceView, viewIndex } from '../core/markup/source-view.js';
@@ -510,13 +511,6 @@ function resolveSymbolAtCursor(
 // Plugin wrapper (LSP integration)
 // ---------------------------------------------------------------------------
 
-function toLspRange(r: Range): import('vscode-languageserver').Range {
-  return {
-    start: { line: r.start.line, character: r.start.character },
-    end: { line: r.end.line, character: r.end.character },
-  };
-}
-
 export const renamePlugin: SpindlePlugin = {
   id: 'rename',
   capabilities: {
@@ -533,7 +527,7 @@ export const renamePlugin: SpindlePlugin = {
       );
       if (!result) return null;
       return {
-        range: toLspRange(result.range),
+        range: result.range,
         placeholder: result.placeholder,
       };
     });
@@ -554,15 +548,7 @@ export const renamePlugin: SpindlePlugin = {
         throw error;
       }
 
-      const changes: Record<string, import('vscode-languageserver').TextEdit[]> = {};
-      for (const [editUri, edits] of editsMap) {
-        changes[editUri] = edits.map(e => ({
-          range: toLspRange(e.range),
-          newText: e.newText,
-        }));
-      }
-
-      return { changes };
+      return workspaceEdit(editsMap, ctx.documentVersion);
     });
   },
 };

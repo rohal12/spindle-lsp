@@ -178,6 +178,34 @@ describe('PlaySessions', () => {
     );
   });
 
+  it('interrupts a running operation and rejects queued operations on stop (#459)', async () => {
+    const { sessions, stubs } = makeSessions();
+    const { session: id } = await sessions.start('story.twee');
+    const running = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    stubs[0].close.mockImplementationOnce(async () => {
+      stubs[0].closed = true;
+      running.reject(new Error('worker closed'));
+    });
+    const current = sessions.run(id, () => {
+      started.resolve();
+      return running.promise;
+    });
+    const nextOperation = vi.fn(async () => 'next');
+    const next = sessions.run(id, nextOperation);
+    const settled = Promise.allSettled([current, next]);
+    await started.promise;
+    const stopping = sessions.stop(id);
+    expect(stubs[0].close).toHaveBeenCalledOnce();
+    expect(sessions.size).toBe(0);
+    await stopping;
+    expect(await settled).toEqual([
+      { status: 'rejected', reason: new Error('worker closed') },
+      { status: 'rejected', reason: new Error(`unknown or expired session ${id}`) },
+    ]);
+    expect(nextOperation).not.toHaveBeenCalled();
+  });
+
   it('does not count closed sessions toward the cap or size', async () => {
     const { sessions, stubs } = makeSessions({ max: 1 });
     await sessions.start('s');

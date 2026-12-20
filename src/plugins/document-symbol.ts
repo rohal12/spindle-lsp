@@ -1,5 +1,6 @@
 import type { Range, WidgetDef } from '../core/types.js';
 import { splitLines } from '../core/text.js';
+import { isRuntimePassage } from '../core/parsing/passage-parser.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { SymbolKind } from 'vscode-languageserver';
@@ -32,7 +33,6 @@ export function computeDocumentSymbols(uri: string, workspace: WorkspaceModel): 
   if (passages.length === 0) return [];
 
   const storyVarsPassage = workspace.passages.getStoryVariables();
-  const markupByPassage = new Map(workspace.markup.get(uri)?.passages.map(markup => [markup.passage, markup]));
   const lines = splitLines(text);
   const symbols: DocSymbol[] = [];
 
@@ -80,8 +80,8 @@ export function computeDocumentSymbols(uri: string, workspace: WorkspaceModel): 
     }
 
     // Variable declarations in StoryVariables
-    if (storyVarsPassage && storyVarsPassage.uri === uri && passage.name === 'StoryVariables') {
-      const markup = markupByPassage.get(passage);
+    if (passage === storyVarsPassage && isRuntimePassage(passage)) {
+      const markup = workspace.markup.get(uri)?.passages.find(markup => markup.passage === passage);
       for (const declaration of markup?.declarations.declarations ?? []) {
         // The sigil is part of the declaration as written, one character before the name
         const nameStart = markup!.position(declaration.nameStart - 1);

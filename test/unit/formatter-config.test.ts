@@ -27,6 +27,8 @@ describe('PRETTIER-CONFIG project resolution (#105)', () => {
     ['root-json', '.prettierrc.json', '{"singleQuote":true,"tabWidth":6}'],
     ['root-yaml', '.prettierrc.yaml', 'singleQuote: true\ntabWidth: 6\n'],
     ['root-package', 'package.json', '{"prettier":{"singleQuote":true,"tabWidth":6}}'],
+    ['root-json-bom (#463)', '.prettierrc.json', '\uFEFF{"singleQuote":true,"tabWidth":6}'],
+    ['root-package-bom (#463)', 'package.json', '\uFEFF{"prettier":{"singleQuote":true,"tabWidth":6}}'],
   ];
 
   it.each(configurations)('PRETTIER-CONFIG/%s', async (_label, filename, config) => {

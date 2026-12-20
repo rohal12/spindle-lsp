@@ -15,7 +15,7 @@ import { readFormatContextSource } from './format-context-source.js';
 const MACRO_SOURCE_PATTERN = /\.[cm]?[jt]s$/i;
 
 /** Glob matching {@link MACRO_SOURCE_PATTERN}. */
-export const MACRO_SOURCE_GLOB = '**/*.{js,cjs,mjs,ts,cts,mts}';
+export const MACRO_SOURCE_GLOB = '**/*.{[jJtT][sS],[cCmM][jJtT][sS]}';
 
 /** Whether a path names a Twee story source. */
 export function isTweeFile(path: string): boolean {

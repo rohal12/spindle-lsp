@@ -4,6 +4,7 @@ import { basename, dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { minimatch } from 'minimatch';
 import { parse as parseYaml } from 'yaml';
+import { stripBom } from '../../core/workspace/document-store.js';
 
 type Prettier = typeof import('prettier');
 
@@ -46,7 +47,7 @@ async function loadDataConfig(p: Prettier, target: string): Promise<object | nul
   const configFile = await p.resolveConfigFile(target);
   if (!configFile || !['', '.json', '.yaml', '.yml'].includes(extname(configFile))) return null;
   const source = await readFile(configFile, 'utf8');
-  let config = extname(configFile) === '.json' ? JSON.parse(source) : parseYaml(source);
+  let config = extname(configFile) === '.json' ? JSON.parse(stripBom(source)) : parseYaml(source);
   if (['package.json', 'package.yaml'].includes(basename(configFile))) config = config?.prettier;
   // A string is a shareable config module, even in JSON or YAML.
   if (!config || typeof config !== 'object' || Array.isArray(config)) return null;

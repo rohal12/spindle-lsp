@@ -162,7 +162,8 @@ export interface PassageRole {
 
 /** Source emitted as a runtime passage, script or stylesheet rather than metadata or a private draft. */
 export function isRuntimeSource(passage: PassageRole): boolean {
-  return !passage.runtimeOmitted && passage.name !== 'StoryTitle' && passage.name !== 'StoryData'
+  return !passage.runtimeOmitted && passage.name !== 'StoryData'
+    && (passage.name !== 'StoryTitle' || isScriptOrStylesheetPassage(passage))
     && !passage.tags?.includes('Twine.private');
 }
 

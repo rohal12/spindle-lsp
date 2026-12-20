@@ -107,7 +107,7 @@ describe('#344: repeated declaration passage outlines', () => {
     try {
       const symbols = computeDocumentSymbols(uri, ws);
       expect(symbols.map(s => s.children!.map(c => c.name))).toEqual(
-        Array.from({ length: count }, (_, i) => [`$v${i}`]),
+        Array.from({ length: count }, (_, i) => i === count - 1 ? [`$v${i}`] : []),
       );
       expect(symbols[count - 1].children![0].selectionRange).toEqual({
         start: { line: count * 2 - 1, character: 0 }, end: { line: count * 2 - 1, character: `$v${count - 1}`.length },

@@ -248,6 +248,19 @@ describe('computeCodeLenses', () => {
     expect(widgetLens?.command.title).toBe('1 usage');
   });
 
+  it('distinguishes widget lenses on the same line (#462)', () => {
+    const uri = 'file:///widgets.tw';
+    const ws = createWorkspace({
+      name: 'widgets.tw',
+      content: ':: Widgets [widget]\n{widget "label"}One{/widget}{widget "card"}Two{/widget}\n:: Start\n{label}{card}{label}',
+    });
+    try {
+      const lenses = computeCodeLenses(uri, ws).filter(lens => lens.range.start.line === 1);
+      expect(lenses.map(lens => lens.command.title)).toEqual(['label: 2 usages', 'card: 1 usage']);
+      expect(lenses.map(lens => lens.range.start.character)).toEqual([0, '{widget "label"}One{/widget}'.length]);
+    } finally { ws.dispose(); }
+  });
+
   it('shows usage count for StoryVariables declarations', () => {
     const ws = createWorkspace({
       name: 'test.tw',
