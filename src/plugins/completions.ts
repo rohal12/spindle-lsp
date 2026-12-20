@@ -48,6 +48,8 @@ export function getCompletions(
   /** The edit that replaces `[start, end)` of the passage with an item's text. */
   const editing = (items: CompletionItem[], start: number, end: number): CompletionItem[] => {
     const range = passage.range(start, end);
+    // Completion text edits must stay on the cursor's line.
+    if (range.start.line !== position.line || range.end.line !== position.line) return [];
     return items.map(item => ({ ...item, textEdit: { range, newText: item.insertText ?? item.label } }));
   };
   // The edit replaces the typed prefix, and the identifier characters that

@@ -24,6 +24,16 @@ function complete(marked: string, eol = '\n') {
   return { ws, doc, items: getCompletions(uri, position, undefined, ws) };
 }
 
+it.each(['', ']]'])('keeps bracket target edits on one line with closing text %j (#458)', closing => {
+  const end = `${closing}\n:: Hall\nDestination`;
+  const target = closing ? 'Tar¦get' : 'Target¦';
+  expect(complete(`[[Old\n${target}${end}`).items).toEqual([]);
+  const { doc, items } = complete(`[[${target}${end}`);
+  const item = items.find(item => item.label === 'Hall');
+  expect(item?.textEdit).toBeDefined();
+  expect(TextDocument.applyEdits(doc, [item!.textEdit as never])).toBe(`${prefix}[[Hall${end}`);
+});
+
 describe('tooling-owned completion edit spans (#232, #238)', () => {
   it.each([
     [String.raw`{print $fo¦\u006f}`, '$foobar', '{print $foobar}'],

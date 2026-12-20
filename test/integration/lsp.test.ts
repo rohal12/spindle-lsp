@@ -1097,6 +1097,44 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.conn.sendRequest('textDocument/rename', params)).toEqual(result);
   });
 
+  it('versions open targets together in a workspace rename (#457)', async () => {
+    const declaration = ':: StoryVariables\n$health = 10\n';
+    const usage = ':: Start\n{$health}\n';
+    const dir = makeTempWorkspace({
+      'package.json': '{}', 'declarations.tw': declaration, 'start.tw': usage, 'other.tw': ':: Other\n{$health}\n',
+    });
+    const session = await startLsp(dir, {}, {
+      workspace: { workspaceEdit: { documentChanges: true, failureHandling: 'textOnlyTransactional' } },
+    });
+    const uri = uriFor(dir, 'declarations.tw');
+    const usageUri = uriFor(dir, 'start.tw');
+    await didOpen(session, uri, declaration);
+    await didOpen(session, usageUri, usage);
+    const rename = () => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 1, character: 1 }, newName: 'stamina',
+    });
+    const before = await rename();
+    expect(before.changes).toBeUndefined();
+    expect(before.documentChanges).toHaveLength(3);
+    expect(before.documentChanges).toEqual(expect.arrayContaining([
+      expect.objectContaining({ textDocument: { uri, version: 1 } }),
+      expect.objectContaining({ textDocument: { uri: usageUri, version: 1 } }),
+      expect.objectContaining({ textDocument: { uri: uriFor(dir, 'other.tw'), version: null } }),
+    ]));
+
+    const changedUsage = usage.replace('{$health}', 'Status: {$health}');
+    await didChangeFull(session, usageUri, 2, changedUsage);
+    const document = TextDocument.create(usageUri, 'twee', 2, changedUsage);
+    const usageEdit = (edit: WorkspaceEdit) => edit.documentChanges?.find(
+      (change): change is import('vscode-languageserver').TextDocumentEdit =>
+        'textDocument' in change && change.textDocument.uri === usageUri,
+    );
+    expect(usageEdit(before)?.textDocument.version).not.toBe(document.version);
+    const fresh = usageEdit(await rename())!;
+    expect(fresh.textDocument.version).toBe(document.version);
+    expect(TextDocument.applyEdits(document, fresh.edits)).toBe(':: Start\nStatus: {$stamina}\n');
+  });
+
   it.each(['path', 'uri'])('loads project config and target versions with a workspaceRoot %s (#138)', async kind => {
     const dir = makeTempWorkspace({
       'package.json': JSON.stringify({ dependencies: { '@rohal12/spindle': '0.59.0' } }),
@@ -2005,6 +2043,22 @@ describe('Integration: LSP server over stdio', () => {
       'Unknown macro {vendored}.',
       'Unknown macro {bundled}.',
     ]);
+  });
+
+  it('discovers uppercase and mixed-case macro extensions in cold LSP and selected-file checks (#464)', async () => {
+    const dir = makeTempWorkspace({
+      'package.json': '{}',
+      'macros.JS': 'Story.defineMacro({ name: "hello", render() { return null; } });\n',
+      'greet.MtS': 'Story.defineMacro({ name: "greet", render(): null { return null; } });\n',
+      'story.tw': ':: Start\n{hello}{greet}[[Missing]]\n',
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const diags = await session.waitForDiagnostics(uri, hasCode('SP300'));
+    expect(codesOf(diags)).toEqual(['SP300']);
+    const { output } = await captureStdout(() => runCheck(['--format', 'json', join(dir, 'story.tw')]));
+    const diagnostics = JSON.parse(output).files[0].diagnostics as Array<{ code: string }>;
+    expect(diagnostics.map(d => d.code)).toEqual(['SP300']);
   });
 
   it('skips JS/TS in dot-folders both in the initial scan and on watcher events (#47)', async () => {

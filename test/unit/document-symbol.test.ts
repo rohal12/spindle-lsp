@@ -81,6 +81,24 @@ describe('computeDocumentSymbols', () => {
     expect(svSymbol!.children![1].name).toBe('$name');
   });
 
+  it.each(['', ' [Twine.private]', ' [script]'])('only outlines effective runtime StoryVariables with tags %j (#461)', tags => {
+    const old = ':: StoryVariables\n$old = 1\n';
+    const replacement = `:: StoryVariables${tags}\n$new = 2\n`;
+    const uri = 'file:///a.tw';
+    const other = 'file:///z.tw';
+    const ws = createWorkspace({ name: 'a.tw', content: old + replacement });
+    const variables = (file: string) => computeDocumentSymbols(file, ws)
+      .map(symbol => symbol.children?.map(child => child.name));
+    const expected = tags ? [] : ['$new'];
+    try {
+      expect(variables(uri)).toEqual([[], expected]);
+      ws.documents.update(uri, old);
+      ws.documents.open(other, replacement);
+      expect(variables(uri)).toEqual([[]]);
+      expect(variables(other)).toEqual([expected]);
+    } finally { ws.dispose(); }
+  });
+
   it('returns empty array for unknown document', () => {
     const ws = createWorkspace({
       name: 'test.tw',

@@ -2,6 +2,7 @@ import type { Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { documentPassageRefs } from '../core/markup/passage-refs.js';
+import { isRuntimePassage } from '../core/parsing/passage-parser.js';
 
 // ---------------------------------------------------------------------------
 // Core document link function (no LSP dependency)
@@ -27,7 +28,8 @@ export function computeDocumentLinks(uri: string, workspace: WorkspaceModel): Do
   if (!doc) return [];
 
   const links: DocumentLinkItem[] = [];
-  const targets = new Map(workspace.passages.getEffectivePassages().map(passage => [passage.name, passage]));
+  const targets = new Map(workspace.passages.getEffectivePassages()
+    .filter(isRuntimePassage).map(passage => [passage.name, passage]));
   // Passages Spindle does not tokenize as markup (script, stylesheet,
   // StoryData, ...) hold code or data, not links: they have no references
   for (const ref of documentPassageRefs(doc)) {

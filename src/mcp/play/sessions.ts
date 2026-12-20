@@ -195,7 +195,10 @@ export class PlaySessions {
   /** Queue a complete operation, including any follow-up worker commands. */
   async run<T>(id: string, operation: (session: PlaySession) => Promise<T>): Promise<T> {
     const entry = this.getEntry(id);
-    const result = entry.pending.then(() => operation(this.get(id)));
+    const result = entry.pending.then(() => {
+      if (this.entries.get(id) !== entry) throw unknownSession(id);
+      return operation(this.get(id));
+    });
     entry.pending = result.then(() => {}, () => {});
     return result;
   }
@@ -213,10 +216,9 @@ export class PlaySessions {
   }
 
   async stop(id: string): Promise<void> {
-    await this.run(id, async session => {
-      this.forget(id);
-      await session.close();
-    });
+    const { session } = this.getEntry(id);
+    this.forget(id);
+    await session.close();
   }
 
   async closeAll(): Promise<void> {

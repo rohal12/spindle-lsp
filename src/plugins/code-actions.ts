@@ -3,6 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument, isAlias, isMap, isScalar, stringify as stringifyYaml } from 'yaml';
 import type { WorkspaceEdit } from 'vscode-languageserver';
+import { workspaceEdit } from '../core/plugin/workspace-edit.js';
 import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
@@ -595,7 +596,7 @@ function emptyPassageIsDestination(name: string): boolean {
 
 const APPLY_CODE_ACTION = 'spindle.applyCodeAction';
 
-function workspaceEdit(action: CodeAction, documentVersion: PluginContext['documentVersion']): WorkspaceEdit {
+function codeActionEdit(action: CodeAction, documentVersion: PluginContext['documentVersion']): WorkspaceEdit {
   const byUri = new Map<string, TextEdit[]>();
   for (const { uri, range, newText } of action.edits) {
     const edits = byUri.get(uri);
@@ -603,20 +604,7 @@ function workspaceEdit(action: CodeAction, documentVersion: PluginContext['docum
     if (edits) edits.push(edit);
     else byUri.set(uri, [edit]);
   }
-  const documents = Array.from(byUri, ([uri, edits]) => ({
-    textDocument: { uri, version: documentVersion?.(uri) ?? null },
-    edits,
-  }));
-  if (!action.createFile && !documents.some(({ textDocument }) => textDocument.version !== null)) {
-    return { changes: Object.fromEntries(byUri) };
-  }
-  return {
-    documentChanges: [
-      // If the file appeared in the meantime, fail before inserting a new root.
-      ...(action.createFile ? [{ kind: 'create' as const, uri: action.createFile }] : []),
-      ...documents,
-    ],
-  };
+  return workspaceEdit(byUri, documentVersion, action.createFile);
 }
 
 function isSavedDiagnostic(value: unknown): value is SpindleDiagnostic {
@@ -645,7 +633,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         passageEditBudget: Infinity,
       }).find(action => action.title === title && !action.deferred);
       if (action) {
-        await ctx.connection.workspace.applyEdit(workspaceEdit(action, ctx.documentVersion));
+        await ctx.connection.workspace.applyEdit(codeActionEdit(action, ctx.documentVersion));
       }
       return null;
     });
@@ -692,7 +680,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         diagnostics: a.diagnostics?.map(d => originals.get(d)!) ?? [],
         ...(a.deferred ? {
           command: { title: a.title, command: APPLY_CODE_ACTION, arguments: [params.textDocument.uri, a.diagnostics![0], a.title] },
-        } : { edit: workspaceEdit(a, ctx.documentVersion) }),
+        } : { edit: codeActionEdit(a, ctx.documentVersion) }),
       }));
     });
   },

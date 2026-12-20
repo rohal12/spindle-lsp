@@ -31,19 +31,38 @@ function story(body = '{$arr.foo}', declarations = '$arr = []') {
 }
 const warnings = (model: WorkspaceModel) => computeDiagnostics(uri, model).filter(d => d.code === 'SP206');
 
+function compileStory(source: string) {
+  return compile({ sources: [{ filename: uri, content: source }], formatId: 'pkg',
+    formatPaths: [fileURLToPath(new URL('../../node_modules/@rohal12/spindle/dist/', import.meta.url))],
+    noRemote: true, useTweegoPath: false });
+}
+
 it.each([
   '{do}$arr.foo = 7; _v = $arr.foo;{/do}{_v}',
   ':: StoryInit\n{do}Array.prototype.foo = 7;{/do}\n:: Start\n{$arr.foo}',
 ])('matches the public runtime for defined array properties: %s (#334)', async body => {
   const source = story(body);
-  const result = await compile({ sources: [{ filename: uri, content: source }], formatId: 'pkg',
-    formatPaths: [fileURLToPath(new URL('../../node_modules/@rohal12/spindle/dist/', import.meta.url))],
-    noRemote: true, useTweegoPath: false });
+  const result = await compileStory(source);
   expect(result.diagnostics.filter(d => d.level === 'error')).toEqual([]);
   const session = await openPlaySession({ html: result.output, trusted: true });
   try { expect(await session.observe()).toMatchObject({ text: '7', errors: [] }); }
   finally { await session.close(); }
   expect(warnings(workspace(source))).toEqual([]);
+});
+
+it.each([
+  [' [script]', true],
+  ['', false],
+  [' [script Twine.private]', false],
+])('honors compiler script emission from StoryTitle with tags %j (#465)', async (tags, emitted) => {
+  const code = 'Array.prototype.foo = 7;';
+  const source = story().replace(':: StoryTitle\nArrays', `:: StoryTitle${tags}\n${code}`);
+  const result = await compileStory(source);
+  expect(result.diagnostics.filter(d => d.level === 'error')).toEqual([]);
+  const script = result.output.match(/<script[^>]*id="twine-user-script"[^>]*>(.*?)<\/script>/s)?.[1];
+  expect(script).toBeDefined();
+  expect(script!.includes(code)).toBe(emitted);
+  expect(warnings(workspace(source))).toHaveLength(emitted ? 0 : 1);
 });
 
 it.each([
@@ -188,7 +207,6 @@ it.each([
   ':: HiddenCode [script Twine.private]\nArray.prototype.foo = 7;',
   ':: StoryTitle\n{do}Array.prototype.foo = 7;{/do}',
   ':: StoryData\n{do}Array.prototype.foo = 7;{/do}',
-  ':: StoryTitle [script]\nArray.prototype.foo = 7;',
   ':: StoryData [script]\nArray.prototype.foo = 7;',
   ':: StorySettings\n{do}Array.prototype.foo = 7;{/do}',
 ])('ignores source passages the compiler omits from execution: %s (#334)', source => {

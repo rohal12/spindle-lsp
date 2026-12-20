@@ -1,4 +1,4 @@
-import type { Range } from '../core/types.js';
+import type { Range, WidgetDef } from '../core/types.js';
 import { splitLines } from '../core/text.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
@@ -32,9 +32,9 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
   // Lines end at `\n`; a CRLF document's `\r` is part of the line break, not of the line
   const lines = splitLines(text);
   const lenses: CodeLensItem[] = [];
-  const addLens = (line: number, title: string): void => {
+  const addLens = (line: number, title: string, range?: Range): void => {
     lenses.push({
-      range: {
+      range: range ?? {
         start: { line, character: 0 },
         end: { line, character: lines[line].length },
       },
@@ -49,9 +49,14 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     }
   }
   const variableCounts = variableLines.size > 0 ? workspace.variables.getUsageCounts() : new Map<string, number>();
-  const widgetLines = new Map(workspace.widgets.getAllWidgets()
-    .filter(w => w.uri === uri)
-    .map(w => [w.range.start.line, w.name] as const));
+  const widgets = workspace.widgets.getAllWidgets().filter(widget => widget.uri === uri);
+  const widgetsByLine = new Map<number, WidgetDef[]>();
+  for (const widget of widgets) {
+    const line = widget.range.start.line;
+    const sameLine = widgetsByLine.get(line);
+    if (sameLine) sameLine.push(widget);
+    else widgetsByLine.set(line, [widget]);
+  }
   const widgetCounts = new Map<string, number>();
   const effective = new Set(workspace.passages.getEffectivePassages());
   let bracketLinkCount = 0;
@@ -66,7 +71,7 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
       passageCounts.set(ref.name, (passageCounts.get(ref.name) ?? 0) + 1);
     }
   }
-  for (const name of widgetLines.values()) {
+  for (const { name } of widgets) {
     if (!workspace.getEffectiveMacro(name)) widgetCounts.set(name.toLowerCase(), name.toLowerCase() === 'link' ? bracketLinkCount : 0);
   }
   // Aggregate once for all widget lenses, using the tooling's invocation attribution.
@@ -96,11 +101,15 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     }
 
     // --- Widget definitions ---
-    const widgetName = widgetLines.get(lineNum);
-    if (widgetName !== undefined) {
-      const usageCount = widgetCounts.get(widgetName.toLowerCase()) ?? 0;
-
-      addLens(lineNum, `${usageCount} usage${usageCount !== 1 ? 's' : ''}`);
+    const sameLine = widgetsByLine.get(lineNum) ?? [];
+    for (const widget of sameLine) {
+      const usageCount = widgetCounts.get(widget.name.toLowerCase()) ?? 0;
+      const title = `${usageCount} usage${usageCount !== 1 ? 's' : ''}`;
+      if (sameLine.length > 1) addLens(lineNum, `${widget.name}: ${title}`, {
+        start: widget.range.start,
+        end: { line: lineNum, character: lines[lineNum].length },
+      });
+      else addLens(lineNum, title);
     }
 
     // --- StoryVariables declarations ---
