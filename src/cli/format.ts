@@ -33,7 +33,7 @@ function parseArgs(args: string[]): FormatOptions {
   return {
     check: values.check,
     maxLineLength,
-    patterns: positionals.length > 0 ? positionals : ['**/*.{tw,twee}'],
+    patterns: positionals,
   };
 }
 
@@ -54,7 +54,7 @@ async function formatBatch(args: string[]): Promise<number> {
   const options = parseArgs(args);
   const cwd = process.cwd();
 
-  const selected = await resolveInputTargets(options.patterns, cwd, true);
+  const { selected, compilerProject } = await resolveInputTargets(options.patterns, cwd, true);
   const uniqueFiles = [...selected.keys()];
   const texts = readFileContents(uniqueFiles);
 
@@ -64,7 +64,7 @@ async function formatBatch(args: string[]): Promise<number> {
   }
 
   const contents = new Map([...texts].map(([path, text]) => [pathToFileURL(path).href, text]));
-  const { format: storyFormat, target, isBlock, tagAliases } = await buildProjectFormatContext(uniqueFiles, contents, cwd);
+  const { format: storyFormat, target, isBlock, tagAliases } = await buildProjectFormatContext(uniqueFiles, contents, cwd, compilerProject);
   // The project's effective StoryData authorizes formatting, even for a subset.
   if (!storyFormat.isSpindle) {
     console.error(escapeTerminalText(skippedFormatNote(storyFormat)));

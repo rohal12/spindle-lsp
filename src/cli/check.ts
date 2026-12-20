@@ -45,7 +45,7 @@ function parseArgs(args: string[]): CheckOptions {
     severity: null,
     configPath: null,
     maxLineLength: null,
-    patterns: positionals.length > 0 ? positionals : ['**/*.{tw,twee}'],
+    patterns: positionals,
   };
 
   for (const token of tokens) {
@@ -103,13 +103,13 @@ export async function runCheck(args: string[]): Promise<number> {
   let options: CheckOptions;
   let explicitConfig: SpindleProjectConfig | undefined;
   let uniqueFiles: string[];
-  let selected: Map<string, string>;
+  let inputs: Awaited<ReturnType<typeof resolveInputTargets>>;
   let contents: Map<string, string>;
   try {
     options = parseArgs(args);
     if (options.configPath) explicitConfig = loadConfigFile(resolve(cwd, options.configPath));
-    selected = await resolveInputTargets(options.patterns, cwd);
-    uniqueFiles = [...selected.keys()];
+    inputs = await resolveInputTargets(options.patterns, cwd);
+    uniqueFiles = [...inputs.selected.keys()];
     contents = readFileContents(uniqueFiles);
   } catch (error) {
     console.error(escapeTerminalText(`spindle-lsp check: ${error instanceof Error ? error.message : String(error)}`));
@@ -132,7 +132,9 @@ export async function runCheck(args: string[]): Promise<number> {
   // Analyze the complete story, while reporting only the selected files below.
   let workspace;
   try {
-    workspace = await createBatchWorkspace(uniqueFiles, fileContents, explicitConfig, cwd, { selectedPaths: selected });
+    workspace = await createBatchWorkspace(uniqueFiles, fileContents, explicitConfig, cwd, {
+      selectedPaths: inputs.selected, compilerProject: inputs.compilerProject,
+    });
   } catch (error) {
     console.error(escapeTerminalText(error instanceof Error ? error.message : String(error)));
     return 1;
@@ -166,7 +168,7 @@ export async function runCheck(args: string[]): Promise<number> {
       }
 
       if (diags.length > 0) {
-        allResults.push({ uri: pathToFileURL(selected.get(path)!).href, diagnostics: diags });
+        allResults.push({ uri: pathToFileURL(inputs.selected.get(path)!).href, diagnostics: diags });
         if (diags.some(d => d.severity === 'error')) {
           hasErrors = true;
         }

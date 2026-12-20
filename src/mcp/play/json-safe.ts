@@ -2,7 +2,8 @@
  * A story value as plain JSON data. `spindle/play` returns variables as
  * structured clones, which JSON.stringify would render wrongly (a Map as `{}`,
  * a Set as `{}`) or not at all (a cycle throws). Maps become objects of their
- * entries, Sets and typed arrays arrays, Dates ISO strings, and a cycle the
+ * entries, Sets and typed arrays arrays, ArrayBuffers and DataViews byte arrays,
+ * Dates ISO strings, and a cycle the
  * string `"[circular]"`. As in JSON, an undefined property is left out and an
  * undefined array item becomes null.
  *
@@ -50,10 +51,12 @@ export function toJsonSafe(value: unknown): unknown {
     ancestors.add(item);
     try {
       const next = (child: unknown) => convert(child, depth + 1);
-      if (Array.isArray(item) || item instanceof Set ||
-          (ArrayBuffer.isView(item) && !(item instanceof DataView))) {
+      const sequence = item instanceof ArrayBuffer ? new Uint8Array(item)
+        : item instanceof DataView ? new Uint8Array(item.buffer, item.byteOffset, item.byteLength)
+        : item;
+      if (Array.isArray(sequence) || sequence instanceof Set || ArrayBuffer.isView(sequence)) {
         const items: unknown[] = [];
-        for (const child of item as Iterable<unknown>) items.push(next(child));
+        for (const child of sequence as Iterable<unknown>) items.push(next(child));
         return items;
       }
       const entries: [string, unknown][] = [];

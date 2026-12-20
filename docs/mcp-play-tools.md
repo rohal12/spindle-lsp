@@ -174,6 +174,8 @@ Result: the variables as JSON text, and the same object as
   key its JSON), so keys that read alike merge: `1` and `"1"` become one
   property with the later entry's value.
 - a `Set` or typed array becomes an array.
+- an `ArrayBuffer` or `DataView` becomes an array of unsigned bytes. A
+  `DataView` includes the bytes within its offset and length.
 - a `Date` becomes an ISO 8601 string (`"Invalid Date"` if it is invalid).
 - a `bigint`, `NaN`, `Infinity`, a `RegExp` and an `Error` become strings
   (`"10"`, `"NaN"`, `"/a+/g"`, `"TypeError: message"`).

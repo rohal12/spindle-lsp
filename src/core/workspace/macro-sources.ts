@@ -8,7 +8,7 @@ import { findConfigFile } from './config-loader.js';
 import { compareSourcePaths } from './source-order.js';
 import { isRegularFile, readRegularFile } from './regular-files.js';
 import { readFormatContextSource } from './format-context-source.js';
-import { COMPILER_CONFIG_FILENAME, isTweeFile } from './compiler-project.js';
+import { COMPILER_CONFIG_FILENAME, isTweeFile, TWEE_SOURCE_GLOB, type CompilerSources } from './compiler-project.js';
 
 export { isTweeFile };
 
@@ -82,9 +82,10 @@ export function findMacroSourceFiles(root: string): Promise<string[]> {
 }
 
 /** Discover all story and macro sources under the same project root. */
-export async function findProjectSources(root: string, compilerPaths?: ReadonlySet<string>): Promise<string[]> {
+export async function findProjectSources(root: string, compilerPaths?: CompilerSources): Promise<string[]> {
+  if (compilerPaths) return [...compilerPaths.keys()];
   const [stories, macros] = await Promise.all([
-    compilerPaths ? [...compilerPaths] : findProjectFiles(root, '**/*.{tw,twee}'),
+    findProjectFiles(root, TWEE_SOURCE_GLOB),
     findMacroSourceFiles(root),
   ]);
   return [...stories, ...macros];
@@ -158,13 +159,13 @@ export function findProjectRoot(dir: string, fallback = dir): string {
 export async function addProjectSources(
   contents: Map<string, string>,
   root: string,
-  compilerPaths?: ReadonlySet<string>,
+  compilerPaths?: CompilerSources,
 ): Promise<void> {
   for (const filePath of await findProjectSources(root, compilerPaths)) {
     if (!compilerPaths?.has(filePath) && findProjectRoot(dirname(filePath), root) !== root) continue;
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
-    if (isTweeFile(filePath) || compilerPaths?.has(filePath)) {
+    if ((compilerPaths?.get(filePath) ?? (isTweeFile(filePath) ? 'story' : 'script')) === 'story') {
       const text = readFormatContextSource(filePath);
       if (text !== undefined) contents.set(uri, text);
       continue;

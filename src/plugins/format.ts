@@ -8,7 +8,7 @@ import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js'
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
-import { resolvePassageTags, type TagAliases } from '../core/workspace/compiler-project.js';
+import { resolvePassageTags, type CompilerProject, type TagAliases } from '../core/workspace/compiler-project.js';
 import { isTweeFile } from '../core/workspace/macro-sources.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
@@ -62,9 +62,10 @@ export async function buildProjectFormatContext(
   files: string[],
   contents: Map<string, string>,
   cwd = process.cwd(),
+  compilerProject?: CompilerProject,
 ): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean; tagAliases?: TagAliases }> {
   // The selector limits writes, while sibling stories still define effective roles.
-  const workspace = await createBatchWorkspace(files, contents, undefined, cwd);
+  const workspace = await createBatchWorkspace(files, contents, undefined, cwd, { compilerProject });
   try {
     return {
       format: { name: workspace.storyFormat, isSpindle: workspace.isSpindleProject() },

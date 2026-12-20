@@ -15,7 +15,7 @@ Usage:
   spindle-lsp mcp            Start the MCP server
 
 File selection:
-  Check and format default to **/*.{tw,twee}.
+  Check and format default to the project's Twee sources.
   Directory and glob scans skip hidden entries, node_modules, dist and build.
   Pass an existing file path to select an excluded file explicitly.
 

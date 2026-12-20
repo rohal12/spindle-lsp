@@ -52,7 +52,7 @@ export interface CheckResult {
  * File paths in the results are relative to `cwd` when inside it.
  */
 export async function checkFiles(
-  pattern: string,
+  pattern: string | undefined,
   severity?: 'error' | 'warning' | 'info' | 'hint',
   cwd: string = process.cwd(),
 ): Promise<CheckResult[]> {
@@ -64,16 +64,16 @@ export async function checkFiles(
  * when they belong to a story in another format: then there are no results.
  */
 export async function checkProject(
-  pattern: string,
+  pattern: string | undefined,
   severity?: 'error' | 'warning' | 'info' | 'hint',
   cwd: string = process.cwd(),
 ): Promise<{ results: CheckResult[]; skipped?: string }> {
-  const selected = await resolveInputTargets([pattern], cwd);
+  const { selected, compilerProject } = await resolveInputTargets(pattern === undefined ? [] : [pattern], cwd);
   const files = [...selected.keys()];
   if (files.length === 0) return { results: [] };
 
   const fileContents = readFiles(files);
-  const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd, { selectedPaths: selected });
+  const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd, { selectedPaths: selected, compilerProject });
 
   try {
     if (!workspace.isSpindleProject()) {
@@ -124,7 +124,7 @@ export interface FormatResult {
  * Format the files matching `pattern` in place (the `spindle_format` tool),
  * unless they belong to a story in another format.
  */
-export async function formatFiles(pattern: string, cwd: string = process.cwd()): Promise<FormatResult> {
+export async function formatFiles(pattern: string | undefined, cwd: string = process.cwd()): Promise<FormatResult> {
   let formatted = 0;
   let unchanged = 0;
   const changedFiles: string[] = [];
@@ -157,7 +157,7 @@ export interface FormatCheckResult {
  * format.
  */
 export async function checkFormatting(
-  pattern: string,
+  pattern: string | undefined,
   cwd: string = process.cwd(),
 ): Promise<FormatCheckResult> {
   const needsFormatting: string[] = [];
@@ -171,15 +171,15 @@ export async function checkFormatting(
 
 /** Share one project snapshot between every check/write in a formatting batch. */
 async function visitFormattedFiles(
-  pattern: string,
+  pattern: string | undefined,
   cwd: string,
   visit: (filePath: string, text: string, formatted: string, selectedPath: string) => void,
 ): Promise<{ skipped?: string; warning?: string }> {
-  const selected = await resolveInputTargets([pattern], cwd, true);
+  const { selected, compilerProject } = await resolveInputTargets(pattern === undefined ? [] : [pattern], cwd, true);
   const files = [...selected.keys()];
   if (files.length === 0) return {};
   const contents = readFiles(files);
-  const { format, target, isBlock, tagAliases } = await buildProjectFormatContext(files, contents, cwd);
+  const { format, target, isBlock, tagAliases } = await buildProjectFormatContext(files, contents, cwd, compilerProject);
   if (!format.isSpindle) return { skipped: skippedFormatNote(format) };
   const warning = target.supported ? undefined : unsupportedVersionMessage(target);
 
@@ -214,7 +214,7 @@ export async function startMcpServer(version: string): Promise<void> {
     'spindle_check',
     'Run diagnostics on .tw/.twee files. Returns structured diagnostic results.',
     {
-      path: z.string().default('**/*.{tw,twee}').describe('Glob pattern or directory to check'),
+      path: z.string().optional().describe('Path or glob to check. Defaults to project story sources.'),
       severity: z.enum(['error', 'warning', 'info', 'hint']).optional().describe('Minimum severity to include'),
     },
     async (args) => {
@@ -236,7 +236,7 @@ export async function startMcpServer(version: string): Promise<void> {
     'spindle_format',
     'Format .tw/.twee files in place.',
     {
-      path: z.string().default('**/*.{tw,twee}').describe('Glob pattern or directory to format'),
+      path: z.string().optional().describe('Path or glob to format. Defaults to project story sources.'),
     },
     async (args) => {
       const output = await formatFiles(args.path);
@@ -254,7 +254,7 @@ export async function startMcpServer(version: string): Promise<void> {
     'spindle_format_check',
     'Check formatting without modifying files. Returns list of files that need formatting.',
     {
-      path: z.string().default('**/*.{tw,twee}').describe('Glob pattern or directory to check'),
+      path: z.string().optional().describe('Path or glob to check. Defaults to project story sources.'),
     },
     async (args) => {
       const output = await checkFormatting(args.path);

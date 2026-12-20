@@ -45,6 +45,7 @@ export function writeFormattedFile(path: string, original: string, formatted: st
   const fd = openSync(path, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const before = fstatSync(fd, { bigint: true });
+    if (before.nlink > 1n) throw new Error(`Cannot format a file with multiple hard links: ${path}`);
     if (readRegularDescriptor(fd, path) !== original) throw changedWhileFormatting();
     const temporary = join(dirname(path), `.spindle-format-${randomUUID()}.tmp`);
     const staged = openSync(temporary, 'wx', 0o600);
@@ -63,7 +64,7 @@ export function writeFormattedFile(path: string, original: string, formatted: st
       }
       const named = statSync(path, { bigint: true });
       if (before.dev !== named.dev || before.ino !== named.ino
-        || before.mtimeNs !== named.mtimeNs || before.ctimeNs !== named.ctimeNs
+        || before.nlink !== named.nlink || before.mtimeNs !== named.mtimeNs || before.ctimeNs !== named.ctimeNs
         || realpathSync.native(path) !== path) throw changedWhileFormatting();
       renameSync(temporary, path);
     } catch (error) {

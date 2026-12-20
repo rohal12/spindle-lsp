@@ -20,6 +20,7 @@ import {
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CodeAction, CompletionItem, DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
+import { TWEE_SOURCE_GLOB } from '../../src/core/workspace/compiler-project.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
 import { getCompletions } from '../../src/plugins/completions.js';
 import { findReferences, findPassageReferences } from '../../src/plugins/references.js';
@@ -1266,6 +1267,31 @@ describe('Integration: LSP server over stdio', () => {
     await expect.poll(format).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
   });
 
+  it('refuses to rename the compiler-configured entry and diagnoses that entry instead of StoryData.start (#476)', async () => {
+    const story = ':: StoryData\n{"start":"Stale"}\n:: Lobby\n{unknownMacro}\n:: Start\n';
+    const config = 'twee-ts.config.json';
+    const dir = makeTempWorkspace({
+      [config]: '{"sources":["story.tw"],"startPassage":"Lobby"}',
+      'story.tw': story,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(diagnostics.some(d => d.code === 'SP004')).toBe(false);
+    const rename = (line: number) => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line, character: 5 }, newName: 'Opening',
+    });
+    await expect(rename(2)).rejects.toThrow('Update startPassage in twee-ts.config.json');
+    const unrelated = await rename(4);
+    expect(unrelated.changes?.[uri]).toHaveLength(1);
+
+    const before = session.publishes.length;
+    writeFileSync(join(dir, config), '{"sources":["story.tw"],"startPassage":"Missing"}');
+    await watchedFileChanged(session, uriFor(dir, config), 2);
+    const missing = await session.waitForDiagnostics(uri, hasCode('SP004'), before);
+    expect(missing).toContainEqual(expect.objectContaining({ code: 'SP004', message: expect.stringContaining('"Missing"') }));
+  });
+
   it('watches compiler-selected story folders outside the editor project', async () => {
     const parent = makeTempWorkspace();
     const dir = join(parent, 'project');
@@ -1280,13 +1306,86 @@ describe('Integration: LSP server over stdio', () => {
     const uri = uriFor(dir, 'story.tw');
     await session.waitForDiagnostics(uri, hasCode('SP100'));
     expect(session.watchers).toContainEqual({
-      globPattern: { baseUri: pathToFileURL(parent).href, pattern: 'shared/**/*.{tw,twee}' },
+      globPattern: { baseUri: pathToFileURL(parent).href, pattern: `shared/${TWEE_SOURCE_GLOB}` },
     });
 
     const before = session.publishes.length;
     writeFileSync(join(shared, 'meta.tw'), ':: StoryData\n{"format":"SugarCube"}\n');
     await watchedFileChanged(session, uriFor(shared, 'meta.tw'), 1);
     await session.waitForDiagnostics(uri, items => items.length === 0, before);
+
+    const after = session.publishes.length;
+    rmSync(shared, { recursive: true });
+    await watchedFileChanged(session, pathToFileURL(shared).href, 3);
+    await session.waitForDiagnostics(uri, hasCode('SP100'), after);
+
+    const beforeCreate = session.publishes.length;
+    mkdirSync(shared);
+    writeFileSync(join(shared, 'meta.TWEE'), ':: StoryData\n{"format":"SugarCube"}\n');
+    await watchedFileChanged(session, pathToFileURL(shared).href, 1);
+    await session.waitForDiagnostics(uri, items => items.length === 0, beforeCreate);
+
+    const beforeReplace = session.publishes.length;
+    writeFileSync(join(shared, 'meta.TWEE'), ':: StoryData\n{"format":"Spindle"}\n');
+    await watchedFileChanged(session, pathToFileURL(shared).href, 2);
+    await session.waitForDiagnostics(uri, hasCode('SP100'), beforeReplace);
+  });
+
+  it('refreshes the editor format gate when an external local format changes (#477)', async () => {
+    const parent = makeTempWorkspace();
+    const dir = join(parent, 'project');
+    const formats = join(parent, 'formats');
+    const folder = join(formats, 'pinned');
+    mkdirSync(dir);
+    mkdirSync(folder, { recursive: true });
+    const config = { sources: ['.'], formatId: 'pinned', formatPaths: ['../formats'] };
+    writeFileSync(join(dir, 'twee-ts.config.json'), JSON.stringify(config));
+    writeFileSync(join(dir, 'story.tw'), '::  Start\n{unknownMacro}\n');
+    const writeFormat = (name: string) => writeFileSync(join(folder, 'format.js'), `window.storyFormat(${JSON.stringify({
+      name, version: '2.0.0', source: '<html><head></head><body>{{STORY_DATA}}</body></html>',
+    })});`);
+    writeFormat('Spindle');
+    const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const uri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(session.watchers).toContainEqual({
+      globPattern: { baseUri: pathToFileURL(parent).href, pattern: 'formats/**/*' },
+    });
+    const format = () => session.conn.sendRequest<TextEdit[] | null>('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(await format()).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Start') })]);
+    const before = session.publishes.length;
+    writeFormat('SugarCube');
+    await watchedFileChanged(session, uriFor(folder, 'format.js'), 2);
+    await session.waitForDiagnostics(uri, items => items.length === 0, before);
+    expect(await format()).toBeNull();
+  });
+
+  it('refreshes compiler-selected external JavaScript macros without discovering excluded scripts (#480)', async () => {
+    const parent = makeTempWorkspace();
+    const dir = join(parent, 'project');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'twee-ts.config.json'), '{"sources":["story.tw","../shared.JS"]}');
+    writeFileSync(join(dir, 'excluded.js'), 'Story.defineMacro({name:"excludedMacro"});');
+    writeFileSync(join(dir, 'story.tw'), ':: Start\n{excludedMacro}\n{sharedMacro}\n');
+    const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const uri = uriFor(dir, 'story.tw');
+    const mentions = (name: string) => (items: LspDiagnostic[]) => items.some(item => item.message.includes(name));
+    const initial = await session.waitForDiagnostics(uri, mentions('sharedMacro'));
+    expect(mentions('excludedMacro')(initial)).toBe(true);
+    expect(session.watchers).toContainEqual({
+      globPattern: { baseUri: pathToFileURL(parent).href, pattern: 'shared.JS' },
+    });
+
+    const before = session.publishes.length;
+    writeFileSync(join(parent, 'shared.JS'), 'Story.defineMacro({name:"sharedMacro"});');
+    await watchedFileChanged(session, uriFor(parent, 'shared.JS'), 1);
+    await session.waitForDiagnostics(uri, items => mentions('excludedMacro')(items) && !mentions('sharedMacro')(items), before);
   });
 
   it('versions a direct quick fix against the buffer used to compute it (#449)', async () => {
@@ -1537,7 +1636,7 @@ describe('Integration: LSP server over stdio', () => {
     const format = () => session.conn.sendRequest('textDocument/formatting', {
       textDocument: { uri: uriFor(chapters, 'start.tw') }, options: { tabSize: 2, insertSpaces: true },
     });
-    const parentWatch = { globPattern: { baseUri: pathToFileURL(dir).href, pattern: '**/*.tw' } };
+    const parentWatch = { globPattern: { baseUri: pathToFileURL(dir).href, pattern: TWEE_SOURCE_GLOB } };
     expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
     expect(session.watchers).not.toContainEqual(parentWatch);
 

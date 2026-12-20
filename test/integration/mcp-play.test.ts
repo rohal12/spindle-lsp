@@ -349,6 +349,35 @@ Hello.
     }
   });
 
+  it('preserves buffer bytes and only the visible DataView bytes in MCP results (#484)', async () => {
+    const { call } = await connect(new PlaySessions({ trustedHostCode: true }));
+    const directory = mkdtempSync(join(tmpdir(), 'spindle-play-binary-'));
+    try {
+      const file = join(directory, 'binary.twee');
+      writeFileSync(file, `:: StoryTitle
+Binary variables
+:: StoryData
+{"ifid":"5B1D2E3F-4A5B-4C6D-8E7F-9A0B1C2D3E4F","format":"spindle"}
+:: StoryVariables
+$bytes = new Uint8Array([10, 20, 30]).buffer
+$view = new DataView(new Uint8Array([10, 20, 30]).buffer, 1, 1)
+$large = new ArrayBuffer(10000)
+:: Start
+Hi
+`);
+      const { id } = await start(call, file);
+      const vars = await call('spindle_play_vars', { session: id, get: ['bytes', 'view'] });
+      expect(vars.isError, vars.content[0].text).toBeFalsy();
+      expect(vars.structuredContent).toEqual({ bytes: [10, 20, 30], view: [20] });
+      expect(JSON.parse(vars.content[0].text)).toEqual(vars.structuredContent);
+      const large = await call('spindle_play_vars', { session: id, get: ['large'] });
+      expect(large.isError).toBe(true);
+      expect(large.content[0].text).toContain('exceeds JSON conversion limits');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('releases a new session when its initial observation exceeds JSON limits', async () => {
     const { call, sessions } = await connect(new PlaySessions({ trustedHostCode: true, max: 1 }));
     const directory = mkdtempSync(join(tmpdir(), 'spindle-play-large-start-'));
