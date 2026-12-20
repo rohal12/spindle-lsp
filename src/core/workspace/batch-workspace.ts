@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { WorkspaceModel } from './workspace-model.js';
 import { findConfigRoot, loadConfigFromDisk, type SpindleProjectConfig } from './config-loader.js';
 import { addProjectSources, commonDirectory, findProjectRoot, isMacroSource, isTweeFile, isWithin } from './macro-sources.js';
+import { compilerSourcePaths, readCompilerConfig } from './compiler-project.js';
 
 /** Load selected files with their complete project context for one-shot analysis. */
 export async function createBatchWorkspace(
@@ -26,12 +27,14 @@ export async function createBatchWorkspace(
     && new Map([...options.selectedPaths]
       .filter(([, selected]) => isMacroSource(selected) || isTweeFile(selected))
       .map(([path, selected]) => [pathToFileURL(path).href, selected]));
-  const workspace = new WorkspaceModel({ workspaceRoot: commonDir, sourcePaths });
+  const compilerConfig = readCompilerConfig(root);
+  const compilerPaths = await compilerSourcePaths(compilerConfig);
+  const workspace = new WorkspaceModel({ workspaceRoot: commonDir, sourcePaths, tagAliases: compilerConfig?.tagAliases, compilerPaths });
   try {
     // Configure macros before initialization builds markup and usage indices.
     workspace.macros.loadConfig(config.macros);
     const sources = new Map(contents);
-    await addProjectSources(sources, root);
+    await addProjectSources(sources, root, compilerPaths);
     workspace.initialize(sources);
     return workspace;
   } catch (error) {

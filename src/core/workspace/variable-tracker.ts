@@ -178,12 +178,17 @@ export class VariableTracker {
    * passes the `markup` it reads the document with, which knows the project's
    * macros and widgets; without it the built-in macros decide.
    */
-  scanDocument(uri: string, text: string, markup: Pick<DocumentMarkup, 'passages'> = standaloneMarkup(uri, text)): void {
+  scanDocument(
+    uri: string,
+    text: string,
+    markup: Pick<DocumentMarkup, 'passages'> = standaloneMarkup(uri, text),
+    script = isMacroSource(uri),
+  ): void {
     this.removeDocument(uri);
     const usages: VariableUsage[] = [];
     const transientUsages: VariableUsage[] = [];
     const rootWrites = new Set<string>();
-    const scripts: CodeEffectsSource[] = isMacroSource(uri) ? [{ code: text, goal: 'statements' }] : [];
+    const scripts: CodeEffectsSource[] = script ? [{ code: text, goal: 'statements' }] : [];
     const bindings = new Set<string>();
 
     for (const passage of markup.passages) {

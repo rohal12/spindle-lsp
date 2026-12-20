@@ -8,6 +8,7 @@ import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js'
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
+import { resolvePassageTags, type TagAliases } from '../core/workspace/compiler-project.js';
 import { isTweeFile } from '../core/workspace/macro-sources.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
@@ -23,6 +24,8 @@ import { loadPrettier } from './format/prettier-bridge.js';
 export interface FormatOptions {
   /** Document path or file URI used to resolve its Prettier configuration. */
   filePath?: string;
+  /** Compiler aliases that determine script, stylesheet and other passage roles. */
+  tagAliases?: TagAliases;
   /** Returns true if the named macro is a block/container macro. */
   isBlock?: (name: string) => boolean;
   /** Returns true for sub-macros that dedent to parent level (else, elseif, next, case, default). */
@@ -43,8 +46,8 @@ const DEFAULT_DEDENTING = new Set(['else', 'elseif', 'next', 'case', 'default'])
 // ---------------------------------------------------------------------------
 
 /** Use the same passage roles and effective metadata as the LSP. */
-function buildDefaultIsBlock(text: string): (name: string) => boolean {
-  const workspace = new WorkspaceModel();
+function buildDefaultIsBlock(text: string, tagAliases?: TagAliases): (name: string) => boolean {
+  const workspace = new WorkspaceModel({ tagAliases });
   const uri = 'file:///format.twee';
   try {
     workspace.initialize(new Map([[uri, text]]));
@@ -59,7 +62,7 @@ export async function buildProjectFormatContext(
   files: string[],
   contents: Map<string, string>,
   cwd = process.cwd(),
-): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean }> {
+): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean; tagAliases?: TagAliases }> {
   // The selector limits writes, while sibling stories still define effective roles.
   const workspace = await createBatchWorkspace(files, contents, undefined, cwd);
   try {
@@ -67,6 +70,7 @@ export async function buildProjectFormatContext(
       format: { name: workspace.storyFormat, isSpindle: workspace.isSpindleProject() },
       target: workspace.target,
       isBlock: snapshotIsBlock(workspace),
+      tagAliases: workspace.tagAliases,
     };
   } finally {
     workspace.dispose();
@@ -136,7 +140,7 @@ function dominantEol(text: string): string {
 
 async function formatLf(text: string, options?: FormatOptions): Promise<string> {
   const { parseTwee } = createFormatRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-  const isBlock = options?.isBlock ?? buildDefaultIsBlock(text);
+  const isBlock = options?.isBlock ?? buildDefaultIsBlock(text, options?.tagAliases);
   const isDedentingSubMacro = options?.isDedentingSubMacro
     ?? ((name: string) => DEFAULT_DEDENTING.has(name.toLowerCase()));
   const prettier = await loadPrettier(options?.filePath);
@@ -165,9 +169,11 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
 
     if (passage.body === '') continue;
     const role = parsePassageHeader(passage.header, passage.startLine);
-    const kind = classifyPassage(passage.header);
+    if (role) role.tags = resolvePassageTags(role.tags, options?.tagAliases);
+    const kind = classifyPassage(passage.header, role?.tags);
     // Compiler metadata, including the legacy IFID, keeps its name-based role even with code tags.
-    const body = role && (role.name === 'StorySettings' || !isRuntimePassage({ name: role.name }) || (kind === 'normal' && !isMarkupPassage(role)))
+    const body = role && (role.name === 'StorySettings' || !isRuntimePassage({ name: role.name })
+      || role.tags.includes('Twine.private') || (kind === 'normal' && !isMarkupPassage(role)))
       ? passage.body
       : await formatPassage(passage.body, {
       kind,
@@ -205,7 +211,7 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
   if (start === 0 && end === text.length) return documentEdits(doc, options);
 
   const prefixLength = bomLength(text);
-  const opts = { ...options, isBlock: options?.isBlock ?? buildDefaultIsBlock(text) };
+  const opts = { ...options, isBlock: options?.isBlock ?? buildDefaultIsBlock(text, options?.tagAliases) };
   const edits: TextEdit[] = [];
   function addEdit(from: number, original: string, result: string, allowEndInsertion = false): void {
     if (result === original) return;
@@ -336,7 +342,7 @@ export const formatPlugin: SpindlePlugin = {
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
       const doc = TextDocument.create(uri, 'twee', 0, text);
-      const options = { ...formatOpts, filePath: uri };
+      const options = { ...formatOpts, filePath: uri, tagAliases: ctx.workspace.tagAliases };
       return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
     }
 

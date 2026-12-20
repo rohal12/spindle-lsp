@@ -179,7 +179,7 @@ async function visitFormattedFiles(
   const files = [...selected.keys()];
   if (files.length === 0) return {};
   const contents = readFiles(files);
-  const { format, target, isBlock } = await buildProjectFormatContext(files, contents, cwd);
+  const { format, target, isBlock, tagAliases } = await buildProjectFormatContext(files, contents, cwd);
   if (!format.isSpindle) return { skipped: skippedFormatNote(format) };
   const warning = target.supported ? undefined : unsupportedVersionMessage(target);
 
@@ -187,7 +187,7 @@ async function visitFormattedFiles(
     const text = contents.get(pathToFileURL(filePath).toString());
     if (text === undefined) continue;
     try {
-      visit(filePath, text, await formatDocument(text, { filePath, isBlock }), selected.get(filePath)!);
+      visit(filePath, text, await formatDocument(text, { filePath, isBlock, tagAliases }), selected.get(filePath)!);
     } catch (error) {
       throw new Error(`${filePath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }

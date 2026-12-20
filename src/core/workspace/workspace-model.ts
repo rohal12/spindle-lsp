@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { pathToFileURL } from 'node:url';
 import { discoverMacros } from '@rohal12/spindle/tooling';
 import type { DiscoveredMacro } from '@rohal12/spindle/tooling';
 import { DocumentStore } from './document-store.js';
@@ -20,6 +21,7 @@ import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
+import type { TagAliases } from './compiler-project.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
 export interface WorkspaceModelConfig {
@@ -31,6 +33,8 @@ export interface WorkspaceModelConfig {
   workspaceRoot?: string;
   /** Selected paths can classify a physical batch source by its explicit alias. */
   sourcePaths?: ReadonlyMap<string, string>;
+  tagAliases?: TagAliases;
+  compilerPaths?: ReadonlySet<string>;
   /** The disk identity of an open editor buffer. */
   diskUri?(uri: string): string;
 }
@@ -101,6 +105,9 @@ export class WorkspaceModel extends EventEmitter {
   private readonly sourcePaths: ReadonlyMap<string, string> | undefined;
   private readonly diskUri: (uri: string) => string;
   private readonly compareSources: typeof compareSourceUris;
+  private compilerOrder = new Map<string, number>();
+  private _tagAliases?: TagAliases;
+  get tagAliases(): TagAliases | undefined { return this._tagAliases; }
   /** The version installed under the workspace root, read at startup and on refresh(). */
   private installedVersion: string | undefined;
   /** The `format-version` StoryData declares. */
@@ -121,9 +128,14 @@ export class WorkspaceModel extends EventEmitter {
     this.documents = new DocumentStore();
     this.sourcePaths = config?.sourcePaths;
     this.diskUri = config?.diskUri ?? (uri => uri);
-    this.compareSources = config?.diskUri
-      ? (left, right) => compareSourceUris(this.diskUri(left), this.diskUri(right))
-      : compareSourceUris;
+    this.compareSources = (left, right) => {
+      const a = this.diskUri(left);
+      const b = this.diskUri(right);
+      const fallback = this.compilerOrder.size;
+      return (this.compilerOrder.get(a) ?? fallback) - (this.compilerOrder.get(b) ?? fallback)
+        || compareSourceUris(a, b);
+    };
+    this.setCompilerProject(config?.tagAliases, config?.compilerPaths);
     this.passages = new PassageIndex(this.compareSources);
     this._macros = new MacroRegistry();
     this.macros.onChange = () => this.markup?.invalidate();
@@ -202,6 +214,16 @@ export class WorkspaceModel extends EventEmitter {
     this.scheduleModelReady();
   }
 
+  /** Update the compiler's passage roles and source order before rebuilding open documents. */
+  setCompilerProject(aliases?: TagAliases, paths?: ReadonlySet<string>): void {
+    this._tagAliases = aliases;
+    this.compilerOrder = new Map([...(paths ?? [])].map((path, index) => [pathToFileURL(path).href, index]));
+    if (this.initialized) {
+      this.rebuildAll();
+      this.scheduleModelReady();
+    }
+  }
+
   /**
    * Whether `{name}` opens a container that needs a `{/name}` closing tag:
    * a block macro, or a block widget (one whose body renders `{@children}`).
@@ -233,7 +255,7 @@ export class WorkspaceModel extends EventEmitter {
     const selected = this.sourcePaths?.get(uri);
     if (selected) return isMacroSource(selected);
     const disk = this.diskUri(uri);
-    return !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
+    return !this.compilerOrder.has(disk) && !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
   }
 
   /**
@@ -275,7 +297,7 @@ export class WorkspaceModel extends EventEmitter {
     const text = this.documents.getText(uri);
     // JS/TS macro sources only feed macro discovery — they hold no passages
     if (text !== undefined && !this.isMacroSource(uri)) {
-      this.passages.rebuild(uri, text);
+      this.passages.rebuild(uri, text, this.tagAliases);
     }
     this.analysisPending = true;
     this.updateStoryFormat();
@@ -300,7 +322,7 @@ export class WorkspaceModel extends EventEmitter {
     for (const uri of this.documents.getUris()) {
       const text = this.documents.getText(uri);
       if (text !== undefined && !this.isMacroSource(uri)) {
-        this.passages.rebuild(uri, text);
+        this.passages.rebuild(uri, text, this.tagAliases);
       }
     }
     this.analysisPending = true;
@@ -415,8 +437,8 @@ export class WorkspaceModel extends EventEmitter {
 
     // Declarations use the indexed passage body, including compact boundaries.
     const declarations = (name: string) => {
-      const passage = this.passages.getEffectivePassage(name);
-      return passage && isRuntimePassage(passage) ? this.markup.get(passage.uri)?.passages.find(p => p.passage === passage) : undefined;
+      const passage = this.getVariableDeclarationPassage(name);
+      return passage && this.markup.get(passage.uri)?.passages.find(p => p.passage === passage);
     };
     const variables = declarations('StoryVariables');
     if (variables) this.variables.parseStoryVariables(variables.content, variables.passage.headerEnd.end.line + 1, variables.doc.uri);
@@ -436,13 +458,20 @@ export class WorkspaceModel extends EventEmitter {
     for (const doc of this.readDocuments()) {
       const passages = doc.passages.filter(p => effective.has(p.passage));
       for (const passage of passages) effectPassages.set(passage.passage, passage);
-      this.variables.scanDocument(doc.uri, doc.text, { passages });
+      this.variables.scanDocument(doc.uri, doc.text, { passages }, false);
       this.widgets.recordInvocations(doc.uri, passages);
     }
     for (const uri of this.documents.getUris()) {
-      if (this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] });
+      if (this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] }, true);
     }
     this.variables.setStoryPassages([...effective].flatMap(passage => effectPassages.get(passage) ?? []));
+  }
+
+  /** The effective runtime passage that supplies defaults for the named variable scope. */
+  getVariableDeclarationPassage(name: string): Passage | undefined {
+    if (name !== 'StoryVariables' && name !== 'StoryTransients') return undefined;
+    const passage = this.passages.getEffectivePassage(name);
+    return passage && isRuntimePassage(passage) ? passage : undefined;
   }
 
   /** The story documents' markup; JavaScript/TypeScript sources hold no passages. */

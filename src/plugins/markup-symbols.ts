@@ -1,6 +1,7 @@
 import { lexJs, pieceOffset, type Sigil } from '@rohal12/spindle/tooling';
 import type { PassageMarkup } from '../core/markup/passage-markup.js';
 import { markupTokens } from '../core/markup/tokens.js';
+import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 
 /**
  * What a passage's markup names, read from the tooling API's tokens and
@@ -31,11 +32,11 @@ const PROPERTY_PATH = /(?:\.[A-Za-z_$][\w$]*)*/y;
  * StoryVariables and StoryTransients. Text that merely looks like a variable
  * (prose, comments, the contents of strings) is none.
  */
-export function variableUses(passage: PassageMarkup): VariableUse[] {
+export function variableUses(passage: PassageMarkup, workspace: WorkspaceModel): VariableUse[] {
   const uses: VariableUse[] = [];
   if (!passage.isMarkup) {
     const sigil = passage.passage.name === 'StoryTransients' ? '%' : passage.passage.name === 'StoryVariables' ? '$' : undefined;
-    if (!sigil) return uses;
+    if (!sigil || workspace.getVariableDeclarationPassage(passage.passage.name) !== passage.passage) return uses;
     for (const declaration of passage.declarations.declarations) {
       uses.push({ sigil, name: declaration.name, start: declaration.nameStart - 1, end: declaration.nameEnd, declaration: true });
     }

@@ -57,8 +57,7 @@ export function splitPassages(text: string): Passage[] {
 /**
  * Classify a passage by its tags.
  */
-export function classifyPassage(header: string): 'script' | 'stylesheet' | 'normal' {
-  const tags = headerTags(header);
+export function classifyPassage(header: string, tags = headerTags(header)): 'script' | 'stylesheet' | 'normal' {
   if (tags.includes('script')) return 'script';
   if (tags.includes('stylesheet')) return 'stylesheet';
   return 'normal';

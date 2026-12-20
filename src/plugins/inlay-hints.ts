@@ -36,8 +36,9 @@ export function computeInlayHints(
     comparePositions(position, range.start) >= 0 && comparePositions(position, range.end) < 0;
 
   addWidgetParamHints(markup.passages, range, inRange, workspace, hints);
-  addTypeHints(workspace.passages.getStoryVariables(), markup.passages, inRange, hints);
-  addTypeHints(workspace.passages.getStoryTransients(), markup.passages, inRange, hints);
+  for (const name of ['StoryVariables', 'StoryTransients']) {
+    addTypeHints(workspace.getVariableDeclarationPassage(name), markup.passages, inRange, hints);
+  }
 
   return hints;
 }

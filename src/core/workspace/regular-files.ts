@@ -1,4 +1,6 @@
-import { closeSync, constants, fstatSync, ftruncateSync, openSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { TextDecoder } from 'node:util';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -38,28 +40,41 @@ function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (t
   }
 }
 
-/** A format result is only valid for the text it was computed from. */
+/** Stage the complete result beside the original, then replace the same source atomically. */
 export function writeFormattedFile(path: string, original: string, formatted: string): void {
   const fd = openSync(path, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const before = fstatSync(fd, { bigint: true });
-    const current = readRegularDescriptor(fd, path);
-    const opened = fstatSync(fd, { bigint: true });
-    const named = statSync(path, { bigint: true });
-    if (current !== original || before.mtimeNs !== opened.mtimeNs || before.ctimeNs !== opened.ctimeNs
-      || opened.dev !== named.dev || opened.ino !== named.ino || realpathSync.native(path) !== path) {
-      throw new Error('File changed while formatting. Run the formatter again.');
+    if (readRegularDescriptor(fd, path) !== original) throw changedWhileFormatting();
+    const temporary = join(dirname(path), `.spindle-format-${randomUUID()}.tmp`);
+    const staged = openSync(temporary, 'wx', 0o600);
+    try {
+      try {
+        const bytes = Buffer.from(formatted, 'utf8');
+        let offset = 0;
+        while (offset < bytes.length) {
+          const written = writeSync(staged, bytes, offset, bytes.length - offset, offset);
+          if (written === 0) throw new Error('Could not finish writing formatted text');
+          offset += written;
+        }
+        fchmodSync(staged, Number(before.mode & 0o777n));
+      } finally {
+        closeSync(staged);
+      }
+      const named = statSync(path, { bigint: true });
+      if (before.dev !== named.dev || before.ino !== named.ino
+        || before.mtimeNs !== named.mtimeNs || before.ctimeNs !== named.ctimeNs
+        || realpathSync.native(path) !== path) throw changedWhileFormatting();
+      renameSync(temporary, path);
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
     }
-
-    const bytes = Buffer.from(formatted, 'utf8');
-    let offset = 0;
-    while (offset < bytes.length) {
-      const written = writeSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (written === 0) throw new Error('Could not finish writing formatted text');
-      offset += written;
-    }
-    ftruncateSync(fd, bytes.length);
   } finally {
     closeSync(fd);
   }
+}
+
+function changedWhileFormatting(): Error {
+  return new Error('File changed while formatting. Run the formatter again.');
 }

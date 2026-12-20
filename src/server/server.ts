@@ -11,6 +11,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { escape } from 'glob';
 import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
 import { readFormatContextSource } from '../core/workspace/format-context-source.js';
 import { canonicalSourceUri } from '../core/workspace/source-order.js';
@@ -23,7 +24,8 @@ import { allPlugins } from '../plugins/index.js';
 import type { SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
-import { unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
+import { COMPILER_CONFIG_FILENAME, compilerSourcePaths, readCompilerConfig } from '../core/workspace/compiler-project.js';
+import { spindleWorkspaceManifests, unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
 import {
   MACRO_SOURCE_GLOB,
   canDiscoverProjectPath,
@@ -37,7 +39,7 @@ import {
 
 const SOURCE_WATCH_PATTERNS = [
   '**/*.tw', '**/*.twee', MACRO_SOURCE_GLOB,
-  '**/spindle.config.*', '**/*twee-config.*', '**/{package.json,.git}',
+  '**/spindle.config.*', '**/*twee-config.*', `**/{package.json,.git,${COMPILER_CONFIG_FILENAME}}`,
 ];
 const SPINDLE_MANIFEST = 'node_modules/@rohal12/spindle/package.json';
 const EDIT_REQUESTS = new Set([
@@ -119,6 +121,10 @@ export function startServer(args: string[]): void {
   let otherRoots: string[] = [];
   let watchRelativePaths = false;
   let projectWatcher: Promise<Disposable | undefined> | undefined;
+  let compilerWatchers: FileSystemWatcher[] = [];
+  let manifestWatcher: Promise<Disposable | undefined> | undefined;
+  let workspaceManifests: ReturnType<typeof spindleWorkspaceManifests> = [];
+  let compilerPaths: ReadonlySet<string> | undefined;
   let startupWarning: string | undefined;
   let scanRevision = 0;
   let rescanPending = false;
@@ -245,13 +251,52 @@ export function startServer(args: string[]): void {
   function watchProjectRoot(): void {
     if (!watchRelativePaths) return;
     const previous = projectWatcher;
+    const watchers = [...compilerWatchers];
     if (realProjectRoot && realProjectRoot !== workspaceRoot) {
       const baseUri = fsPathToUri(realProjectRoot);
-      projectWatcher = registerWatchers(SOURCE_WATCH_PATTERNS.map(pattern => ({ globPattern: { baseUri, pattern } })));
-    } else {
-      projectWatcher = undefined;
+      watchers.push(...SOURCE_WATCH_PATTERNS.map(pattern => ({ globPattern: { baseUri, pattern } })));
     }
+    projectWatcher = watchers.length > 0 ? registerWatchers(watchers) : undefined;
     void Promise.all([projectWatcher, previous]).then(([, registration]) => registration?.dispose());
+  }
+
+  function watchCompilerSources(sources: readonly string[], paths: ReadonlySet<string> | undefined): void {
+    if (!watchRelativePaths || !realProjectRoot) return;
+    const root = realProjectRoot;
+    const outsideProject = (path: string) => !isWithin(path, root);
+    const inputs = [...new Set(sources.filter(source => source !== '-').map(source => resolve(source)))].filter(outsideProject);
+    const extraFiles = [...(paths ?? [])].filter(path => outsideProject(path) && !inputs.some(input => isWithin(path, input)));
+    const watcher = (path: string, pattern: string): FileSystemWatcher => ({
+      globPattern: { baseUri: fsPathToUri(dirname(path)), pattern },
+    });
+    const watchers = [
+      ...inputs.flatMap(path => {
+        const name = escape(basename(path));
+        return [watcher(path, name), watcher(path, `${name}/**/*.{tw,twee}`)];
+      }),
+      ...extraFiles.map(path => watcher(path, escape(basename(path)))),
+    ];
+    if (JSON.stringify(watchers) === JSON.stringify(compilerWatchers)) return;
+    compilerWatchers = watchers;
+    watchProjectRoot();
+  }
+
+  function watchWorkspaceManifests(): void {
+    workspaceManifests = realWorkspaceRoot ? spindleWorkspaceManifests(realWorkspaceRoot) : [];
+    if (!watchRelativePaths) return;
+    const previous = manifestWatcher;
+    const watchers = workspaceManifests.flatMap(({ dir, patterns }) => patterns.map(pattern => ({
+      globPattern: { baseUri: fsPathToUri(dir), pattern },
+    })));
+    manifestWatcher = watchers.length > 0 ? registerWatchers(watchers) : undefined;
+    void Promise.all([manifestWatcher, previous]).then(([, registration]) => registration?.dispose());
+  }
+
+  async function scanProject(root: string | undefined) {
+    const config = root ? readCompilerConfig(root) : null;
+    const compilerPaths = await compilerSourcePaths(config);
+    const paths = root ? await findProjectSources(root, compilerPaths) : [];
+    return { paths, compilerPaths, aliases: config?.tagAliases, inputs: config?.sources ?? [] };
   }
 
   connection.onInitialized(() => {
@@ -265,40 +310,18 @@ export function startServer(args: string[]): void {
       for (let dir = realWorkspaceRoot; dirname(dir) !== dir;) {
         dir = dirname(dir);
         watchers.push({
-          globPattern: { baseUri: fsPathToUri(dir), pattern: `{package.json,.git,{spindle.config,t3lt.twee-config}.{yaml,yml,json},${SPINDLE_MANIFEST}}` },
+          globPattern: { baseUri: fsPathToUri(dir), pattern: `{package.json,.git,{spindle.config,t3lt.twee-config}.{yaml,yml,json},${COMPILER_CONFIG_FILENAME},${SPINDLE_MANIFEST}}` },
         });
       }
     }
     void registerWatchers(watchers);
     watchProjectRoot();
+    watchWorkspaceManifests();
 
     // Initial workspace scan — deferred so it doesn't block request processing
     if (workspace) {
-      setImmediate(async () => {
-        try {
-          const fileContents = new Map<string, string>();
-          let root: string | undefined;
-          let paths: string[];
-          do {
-            root = realProjectRoot;
-            paths = root ? await findProjectSources(root) : [];
-          } while (root !== realProjectRoot);
-          for (const path of paths) {
-            const uri = fsPathToUri(path);
-            if (editorUris.has(uri) || !canDiscoverWorkspaceFile(path)) continue;
-            const text = readDiskSource(uri, path);
-            if (text !== undefined) fileContents.set(uri, text);
-          }
-          console.error('[spindle-lsp] scanned', fileContents.size, 'files from root:', root ?? 'undefined');
-          workspace.initialize(fileContents);
-          console.error('[spindle-lsp] workspace initialized, macros:', workspace.macros.getAllMacros().length);
-        } catch (err) {
-          console.error('[spindle-lsp] workspace scan failed:', err);
-        } finally {
-          // Failed scans release pending requests too, without enabling edits
-          // against a partial model.
-          completeInitialScan();
-        }
+      setImmediate(() => {
+        if (scanRevision === 0) void scanWorkspace();
       });
     }
   });
@@ -358,6 +381,8 @@ export function startServer(args: string[]): void {
     // An unsaved file can still be in a linked directory.
     const realDirectory = target ? dirname(target) : realPath(directory) ?? directory;
     if (isInOtherWorkspace(target ?? realDirectory, realWorkspaceRoot, true)) return false;
+    if (compilerPaths?.has(target ?? fsPath)) return true;
+    if (compilerPaths && isTweeFile(fsPath)) return false;
     if (realDirectory !== directory && isWithin(directory, workspaceRoot)
       && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
     return findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
@@ -365,6 +390,9 @@ export function startServer(args: string[]): void {
 
   /** Match automatic discovery when an editor buffer no longer owns a source. */
   function canDiscoverWorkspaceFile(fsPath: string): boolean {
+    if (compilerPaths && isStorySource(fsPath)) {
+      return compilerPaths.has(fsPath) && isRegularFile(fsPath) && belongsToModel(fsPath);
+    }
     return (isTweeFile(fsPath) || isMacroSource(fsPath))
       && (!realProjectRoot || isWithin(fsPath, realProjectRoot))
       && !isExcludedProjectFile(fsPath, realProjectRoot)
@@ -429,12 +457,16 @@ export function startServer(args: string[]): void {
 
   // --- File watcher events ---
 
+  function isStorySource(fsPath: string): boolean {
+    return isTweeFile(fsPath) || compilerPaths?.has(fsPath) === true;
+  }
+
   function readDiskSource(uri: string, fsPath: string): string | undefined {
     unreadableStories.delete(uri);
     try {
-      return isTweeFile(fsPath) ? readFormatContextSource(fsPath) : readRegularFile(fsPath);
+      return isStorySource(fsPath) ? readFormatContextSource(fsPath) : readRegularFile(fsPath);
     } catch (error) {
-      if (isTweeFile(fsPath)) {
+      if (isStorySource(fsPath)) {
         unreadableStories.add(uri);
         console.error('[spindle-lsp]', error);
       }
@@ -473,36 +505,57 @@ export function startServer(args: string[]): void {
     const previousRoot = realProjectRoot;
     updateProjectRoots(root);
     if (realProjectRoot !== previousRoot) watchProjectRoot();
-    for (const uri of workspace.documents.getUris()) {
-      const identity = documentIdentities.get(uri);
-      if (identity ? belongsToModel(uriToFsPath(uri)) : canDiscoverWorkspaceFile(uriToFsPath(uri))) continue;
-      if (identity) editorUris.delete(identity);
-      workspace.documents.close(uri);
-    }
-    for (const uri of unreadableStories) {
-      if (!canDiscoverWorkspaceFile(uriToFsPath(uri))) unreadableStories.delete(uri);
-    }
-    for (const doc of documents.values()) {
-      const identity = documentIdentities.get(doc.uri)!;
-      if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
-    }
-    if (!workspace.initialized || !realProjectRoot) return;
+    void scanWorkspace();
+  }
+
+  async function scanWorkspace(): Promise<void> {
     const revision = ++scanRevision;
     rescanPending = true;
-    void findProjectSources(realProjectRoot).then(paths => {
+    try {
+      const scan = await scanProject(realProjectRoot);
       if (revision !== scanRevision) return;
-      for (const path of paths) {
+      compilerPaths = scan.compilerPaths;
+      watchCompilerSources(scan.inputs, compilerPaths);
+      for (const uri of workspace.documents.getUris()) {
+        const path = uriToFsPath(uri);
+        const identity = documentIdentities.get(uri);
+        if (identity ? belongsToModel(path) : canDiscoverWorkspaceFile(path)) continue;
+        if (identity) editorUris.delete(identity);
+        workspace.documents.close(uri);
+      }
+      for (const uri of unreadableStories) {
+        if (!canDiscoverWorkspaceFile(uriToFsPath(uri))) unreadableStories.delete(uri);
+      }
+      for (const doc of documents.values()) {
+        const identity = documentIdentities.get(doc.uri)!;
+        if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
+      }
+      const initialContents = new Map<string, string>();
+      for (const path of scan.paths) {
         const uri = fsPathToUri(path);
-        if (!editorUris.has(uri) && !workspace.documents.has(uri)) refreshDiskDocument(uri, path);
+        if (editorUris.has(uri) || workspace.documents.has(uri) || !canDiscoverWorkspaceFile(path)) continue;
+        const text = readDiskSource(uri, path);
+        if (text === undefined) continue;
+        if (workspace.initialized) workspace.documents.update(uri, text);
+        else initialContents.set(uri, text);
+      }
+      workspace.setCompilerProject(scan.aliases, compilerPaths);
+      if (!workspace.initialized) {
+        console.error('[spindle-lsp] scanned', initialContents.size, 'files from root:', realProjectRoot ?? 'undefined');
+        workspace.initialize(initialContents);
+        console.error('[spindle-lsp] workspace initialized, macros:', workspace.macros.getAllMacros().length);
       }
       rescanFailed = false;
-    }).catch(error => {
+    } catch (error) {
       if (revision !== scanRevision) return;
       rescanFailed = true;
-      console.error('[spindle-lsp] workspace rescan failed:', error);
-    }).finally(() => {
-      if (revision === scanRevision) rescanPending = false;
-    });
+      console.error('[spindle-lsp] workspace scan failed:', error);
+    } finally {
+      if (revision === scanRevision) {
+        rescanPending = false;
+        completeInitialScan();
+      }
+    }
   }
 
   connection.onDidChangeWatchedFiles(({ changes }) => {
@@ -511,6 +564,7 @@ export function startServer(args: string[]): void {
     let configChanged = false;
     let rootsChanged = false;
     let versionChanged = false;
+    let manifestPatternsChanged = false;
     for (const change of changes) {
       let fsPath = uriToFsPath(change.uri);
       if (!isAbsolute(fsPath)) continue;
@@ -521,21 +575,32 @@ export function startServer(args: string[]): void {
       }
       const configFile = isConfigFileUri(change.uri);
       const name = basename(fsPath);
-      if (configFile || name === 'package.json' || name === '.git') {
+      const compilerConfigFile = name === COMPILER_CONFIG_FILENAME;
+      if (configFile || compilerConfigFile || name === 'package.json' || name === '.git') {
         if (!realWorkspaceRoot || !realProjectRoot) continue;
         const ancestor = isWithin(realWorkspaceRoot, dirname(fsPath));
         if (ancestor && configFile) configChanged = true;
         const nested = isWithin(fsPath, realProjectRoot) && !isExcludedProjectFile(dirname(fsPath), realProjectRoot);
+        if (compilerConfigFile && dirname(fsPath) === realProjectRoot) rootsChanged = true;
         if (name === 'package.json') {
           // Ignore unrelated dependencies, but include Spindle installations
           // along the lookup path (including a hoisted installation).
           const installation = resolve(fsPath, '../../../..');
+          manifestPatternsChanged ||= ancestor;
           versionChanged ||= ancestor || nested
+            || workspaceManifests.some(source => source.matches(fsPath))
             || (resolve(installation, SPINDLE_MANIFEST) === fsPath
               && isWithin(realWorkspaceRoot, installation));
         }
         if (change.type !== FileChangeType.Changed && (ancestor || nested)) rootsChanged = true;
         continue;
+      }
+
+      if (compilerPaths && isStorySource(fsPath)) {
+        const target = realPath(fsPath);
+        const selected = target !== undefined && compilerPaths.has(target);
+        if (change.type !== FileChangeType.Changed || !selected) rootsChanged = true;
+        if (selected) fsPath = target;
       }
 
       // The editor owns open documents: ignore disk changes/deletions until
@@ -547,7 +612,9 @@ export function startServer(args: string[]): void {
     }
 
     if (rootsChanged && workspaceRoot) refreshProjectMembership(workspaceRoot);
-    if ((configChanged && reloadProjectConfig()) || versionChanged) workspace.refresh();
+    if (manifestPatternsChanged) watchWorkspaceManifests();
+    const macrosChanged = configChanged && reloadProjectConfig();
+    if (macrosChanged || versionChanged) workspace.refresh();
   });
 
   // --- Lifecycle ---
