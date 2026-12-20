@@ -23,7 +23,7 @@ import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
-import { usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
+import { resolvePassageTags, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
 export interface WorkspaceModelConfig {
@@ -278,10 +278,18 @@ export class WorkspaceModel extends EventEmitter {
   /** Return imported metadata only when its source follows the live authored StoryData. */
   getEffectiveImportedStoryData(): string | undefined {
     const imported = this.compilerProject?.importedStoryData;
-    if (!imported) return undefined;
-    const authored = this.passages.getEffectivePassage('StoryData');
-    if (authored && this.compareSources(authored.uri, pathToFileURL(imported.path).href) > 0) return undefined;
-    return imported.text;
+    return imported && this.importFollowsAuthored('StoryData', imported.path) ? imported.text : undefined;
+  }
+
+  getEffectiveImportedPassageTags(name: string): string[] | undefined {
+    const imported = this.compilerProject?.importedPassages?.get(name);
+    if (!imported || !this.importFollowsAuthored(name, imported.path)) return undefined;
+    return resolvePassageTags(imported.tags, this.tagAliases);
+  }
+
+  private importFollowsAuthored(name: string, path: string): boolean {
+    const authored = this.passages.getEffectivePassage(name);
+    return !authored || this.compareSources(authored.uri, pathToFileURL(path).href) <= 0;
   }
 
   /**

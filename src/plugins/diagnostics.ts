@@ -362,9 +362,14 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
     ?? (configured ? documents.find(doc => doc.passages.length > 0)?.passages[0] : undefined);
   if (markup) {
     const diagnostics = found.get(markup.doc) ?? [];
-    const compiled = entry && workspace.tagAliases
-      ? { ...story, passages: story.passages.map(p => p.name === entry.name ? { ...p, tags: entry.tags ?? [] } : p) }
-      : story;
+    const importedTags = workspace.getEffectiveImportedPassageTags(start);
+    let compiled = story;
+    if (importedTags) {
+      const otherPassages = story.passages.filter(passage => passage.name !== start);
+      compiled = { ...story, passages: [...otherPassages, { name: start, tags: importedTags, text: '' }] };
+    } else if (entry && workspace.tagAliases) {
+      compiled = { ...story, passages: story.passages.map(p => p.name === entry.name ? { ...p, tags: entry.tags ?? [] } : p) };
+    }
     diagnostics.push(...startPassageDiagnostics(compiled, start).map(d =>
       makeDiag(markup.passage.nameRange, DiagnosticCode.MissingEntryPassage, d.message)));
     found.set(markup.doc, diagnostics);

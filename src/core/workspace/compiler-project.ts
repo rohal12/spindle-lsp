@@ -19,6 +19,7 @@ export interface CompilerProject {
   sources?: CompilerSources;
   sourcePaths?: ReadonlyMap<string, string>;
   importedStoryData?: { path: string; text: string };
+  importedPassages?: ReadonlyMap<string, { path: string; tags: string[] }>;
   formatError?: Error;
   media?: readonly { name: string; tags: string[] }[];
   inputs: readonly string[];
@@ -68,6 +69,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       : (await compileIncremental({ ...options, sources: files.map(file => file.path) }, cache)).story;
     const sources = new Map<string, 'story' | 'script'>();
     const sourcePaths = new Map<string, string>();
+    const importedPassages = new Map<string, { path: string; tags: string[] }>();
     const html = /\.html?$/i;
     const recordFormatError = (path: string, message: string) => {
       project.formatError ??= new Error(`Cannot determine the story format: ${resolve(path)}: ${message}`);
@@ -84,6 +86,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
         if (passage.name === 'StoryData') {
           project.importedStoryData = { path: identity, text: passage.text };
         }
+        importedPassages.set(passage.name, { path: identity, tags: passage.tags });
       }
     }
     // The compiler allocates names for media, including collisions with
@@ -108,6 +111,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     }
     project.sources = sources;
     project.sourcePaths = sourcePaths;
+    project.importedPassages = importedPassages;
   }
 
   if (config.formatId) {

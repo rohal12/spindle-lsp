@@ -296,6 +296,20 @@ it('withholds formatting when a compiler-selected HTML import cannot be decoded 
   await expect(formatFiles('story.tw', directory)).rejects.toThrow('Cannot determine the story format');
 });
 
+it('validates an imported entry passage against the compiler HTML passages (#493)', () => {
+  writeFileSync(join(directory, 'story.tw'), metadata('Spindle') + ':: Start\n{unknownMacro}\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","base.html"]}');
+  const html = join(directory, 'base.html');
+  const exportStory = (tags: string) => writeFileSync(html, '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + `<tw-passagedata pid="1" name="Imported" tags="${tags}">Hello</tw-passagedata></tw-storydata>`);
+  exportStory('');
+  const valid = cli('check', '--format=json');
+  expect(valid.stdout).toContain('SP100');
+  expect(valid.stdout).not.toContain('SP004');
+  exportStory('Twine.private');
+  expect(cli('check', '--format=json').stdout).toContain('SP004');
+});
+
 it.each([['story.tw', true], ['story.tw2', false]])('checks Twee 2 input %s and preserves the legacy header (#494)', async (file, twee2Compat) => {
   const source = '::  Start\n[[Hall]] {unknownMacro}\n:: Hall [chapter] <200,100>\n';
   writeFileSync(join(directory, file), source);
