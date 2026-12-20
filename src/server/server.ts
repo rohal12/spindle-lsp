@@ -11,6 +11,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { escape } from 'glob';
 import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
 import { readFormatContextSource } from '../core/workspace/format-context-source.js';
 import { canonicalSourceUri } from '../core/workspace/source-order.js';
@@ -120,6 +121,7 @@ export function startServer(args: string[]): void {
   let otherRoots: string[] = [];
   let watchRelativePaths = false;
   let projectWatcher: Promise<Disposable | undefined> | undefined;
+  let compilerWatchers: FileSystemWatcher[] = [];
   let manifestWatcher: Promise<Disposable | undefined> | undefined;
   let workspaceManifests: ReturnType<typeof spindleWorkspaceManifests> = [];
   let compilerPaths: ReadonlySet<string> | undefined;
@@ -249,13 +251,34 @@ export function startServer(args: string[]): void {
   function watchProjectRoot(): void {
     if (!watchRelativePaths) return;
     const previous = projectWatcher;
+    const watchers = [...compilerWatchers];
     if (realProjectRoot && realProjectRoot !== workspaceRoot) {
       const baseUri = fsPathToUri(realProjectRoot);
-      projectWatcher = registerWatchers(SOURCE_WATCH_PATTERNS.map(pattern => ({ globPattern: { baseUri, pattern } })));
-    } else {
-      projectWatcher = undefined;
+      watchers.push(...SOURCE_WATCH_PATTERNS.map(pattern => ({ globPattern: { baseUri, pattern } })));
     }
+    projectWatcher = watchers.length > 0 ? registerWatchers(watchers) : undefined;
     void Promise.all([projectWatcher, previous]).then(([, registration]) => registration?.dispose());
+  }
+
+  function watchCompilerSources(sources: readonly string[], paths: ReadonlySet<string> | undefined): void {
+    if (!watchRelativePaths || !realProjectRoot) return;
+    const root = realProjectRoot;
+    const outsideProject = (path: string) => !isWithin(path, root);
+    const inputs = [...new Set(sources.filter(source => source !== '-').map(source => resolve(source)))].filter(outsideProject);
+    const extraFiles = [...(paths ?? [])].filter(path => outsideProject(path) && !inputs.some(input => isWithin(path, input)));
+    const watcher = (path: string, pattern: string): FileSystemWatcher => ({
+      globPattern: { baseUri: fsPathToUri(dirname(path)), pattern },
+    });
+    const watchers = [
+      ...inputs.flatMap(path => {
+        const name = escape(basename(path));
+        return [watcher(path, name), watcher(path, `${name}/**/*.{tw,twee}`)];
+      }),
+      ...extraFiles.map(path => watcher(path, escape(basename(path)))),
+    ];
+    if (JSON.stringify(watchers) === JSON.stringify(compilerWatchers)) return;
+    compilerWatchers = watchers;
+    watchProjectRoot();
   }
 
   function watchWorkspaceManifests(): void {
@@ -273,7 +296,7 @@ export function startServer(args: string[]): void {
     const config = root ? readCompilerConfig(root) : null;
     const compilerPaths = await compilerSourcePaths(config);
     const paths = root ? await findProjectSources(root, compilerPaths) : [];
-    return { paths, compilerPaths, aliases: config?.tagAliases };
+    return { paths, compilerPaths, aliases: config?.tagAliases, inputs: config?.sources ?? [] };
   }
 
   connection.onInitialized(() => {
@@ -492,6 +515,7 @@ export function startServer(args: string[]): void {
       const scan = await scanProject(realProjectRoot);
       if (revision !== scanRevision) return;
       compilerPaths = scan.compilerPaths;
+      watchCompilerSources(scan.inputs, compilerPaths);
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
         const identity = documentIdentities.get(uri);
@@ -516,7 +540,11 @@ export function startServer(args: string[]): void {
         else initialContents.set(uri, text);
       }
       workspace.setCompilerProject(scan.aliases, compilerPaths);
-      if (!workspace.initialized) workspace.initialize(initialContents);
+      if (!workspace.initialized) {
+        console.error('[spindle-lsp] scanned', initialContents.size, 'files from root:', realProjectRoot ?? 'undefined');
+        workspace.initialize(initialContents);
+        console.error('[spindle-lsp] workspace initialized, macros:', workspace.macros.getAllMacros().length);
+      }
       rescanFailed = false;
     } catch (error) {
       if (revision !== scanRevision) return;

@@ -1266,6 +1266,29 @@ describe('Integration: LSP server over stdio', () => {
     await expect.poll(format).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
   });
 
+  it('watches compiler-selected story folders outside the editor project', async () => {
+    const parent = makeTempWorkspace();
+    const dir = join(parent, 'project');
+    const shared = join(parent, 'shared');
+    mkdirSync(dir);
+    mkdirSync(shared);
+    writeFileSync(join(dir, 'story.tw'), ':: Start\n{unknownMacro}\n');
+    writeFileSync(join(dir, 'twee-ts.config.json'), '{"sources":["story.tw","../shared"]}');
+    const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const uri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(session.watchers).toContainEqual({
+      globPattern: { baseUri: pathToFileURL(parent).href, pattern: 'shared/**/*.{tw,twee}' },
+    });
+
+    const before = session.publishes.length;
+    writeFileSync(join(shared, 'meta.tw'), ':: StoryData\n{"format":"SugarCube"}\n');
+    await watchedFileChanged(session, uriFor(shared, 'meta.tw'), 1);
+    await session.waitForDiagnostics(uri, items => items.length === 0, before);
+  });
+
   it('versions a direct quick fix against the buffer used to compute it (#449)', async () => {
     const oldText = ':: Start\n{prnit "hello"}\n';
     const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': oldText });
