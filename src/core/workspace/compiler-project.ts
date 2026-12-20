@@ -19,6 +19,7 @@ export interface CompilerProject {
   sources?: CompilerSources;
   sourcePaths?: ReadonlyMap<string, string>;
   importedStoryData?: { path: string; text: string };
+  formatError?: Error;
   media?: readonly { name: string; tags: string[] }[];
   inputs: readonly string[];
   formatDirs?: readonly string[];
@@ -45,7 +46,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
   const file = join(root, COMPILER_CONFIG_FILENAME);
   if (!lstatSync(file, { throwIfNoEntry: false })) return undefined;
   if (!isRegularFile(file)) throw new Error(`Expected a regular file: ${file}`);
-  const { compileIncremental, loadConfigFile, StoryBuilder } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  const { compileIncremental, loadConfigFile } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const config = loadConfigFile(file);
   const project: CompilerProject = {
     root, inputs: config.sources ?? [], tagAliases: config.tagAliases,
@@ -53,40 +54,52 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
   };
   if (config.sources) {
     const cache = new Map<string, FileCacheEntry>();
-    const { stats, diagnostics, story } = await compileIncremental({
+    const options = {
       sources: config.sources, exclude: config.exclude, outputMode: 'twee3',
       twee2Compat: config.twee2Compat, trim: config.trim, tagAliases: config.tagAliases,
-    }, cache);
+    } as const;
+    const result = await compileIncremental(options, cache);
     const output = config.output && config.output !== '-' ? sourceIdentity(config.output) : undefined;
+    const files = result.stats.files.map(path => ({ path, identity: sourceIdentity(path) }))
+      .filter(file => file.identity !== output);
+    // Let the compiler reallocate generated names after removing its output.
+    // Reuse parsed inputs so no source or media payload has to be read again.
+    const story = files.length === result.stats.files.length ? result.story
+      : (await compileIncremental({ ...options, sources: files.map(file => file.path) }, cache)).story;
     const sources = new Map<string, 'story' | 'script'>();
     const sourcePaths = new Map<string, string>();
-    const builder = output && stats.files.some(path => sourceIdentity(path) === output)
-      ? new StoryBuilder() : undefined;
     const html = /\.html?$/i;
-    for (const path of stats.files) {
-      const identity = sourceIdentity(path);
-      if (identity === output) continue;
+    const recordFormatError = (path: string, message: string) => {
+      project.formatError ??= new Error(`Cannot determine the story format: ${resolve(path)}: ${message}`);
+    };
+    for (const { path, identity } of files) {
       sourcePaths.set(identity, resolve(path));
       if (isTweeFile(path)) sources.set(identity, 'story');
       else if (isCompilerScript(path)) sources.set(identity, 'script');
-      for (const passage of cache.get(path)?.passages ?? []) {
-        if (html.test(path) && passage.name === 'StoryData') {
+      if (!html.test(path)) continue;
+      const entry = cache.get(path);
+      const error = entry?.diagnostics.find(diagnostic => diagnostic.level === 'error');
+      if (error) recordFormatError(path, error.message);
+      for (const passage of entry?.passages ?? []) {
+        if (passage.name === 'StoryData') {
           project.importedStoryData = { path: identity, text: passage.text };
         }
-        builder?.add(passage, []);
       }
     }
     // The compiler allocates names for media, including collisions with
     // authored passages. Retain the destinations without retaining payloads.
-    project.media = (builder?.passages ?? story.passages).flatMap(passage => {
+    project.media = story.passages.flatMap(passage => {
       if (passage.source || !passage.tags.some(tag => /^Twine\.(image|audio|video|vtt)$/.test(tag))) return [];
-      return [{ name: passage.name, tags: resolvePassageTags([...passage.tags], config.tagAliases) }];
+      return [{ name: passage.name, tags: [...passage.tags] }];
     });
-    for (const { level, file, line, message } of diagnostics) {
+    for (const { level, file, line, message } of result.diagnostics) {
       if (level !== 'error' || !file || line !== undefined) continue;
       const identity = sourceIdentity(file);
       if (identity === output) continue;
-      if (html.test(file)) throw new Error(`Cannot determine the story format: ${resolve(file)}: ${message}`);
+      if (html.test(file)) {
+        recordFormatError(file, message);
+        sourcePaths.set(identity, resolve(file));
+      }
       // An unreadable Twee source can also contain effective StoryData.
       if (isTweeFile(file) && !sources.has(identity)) {
         sources.set(identity, 'story');

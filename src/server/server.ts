@@ -295,9 +295,7 @@ export function startServer(args: string[]): void {
         return [watcher(path, name), watcher(path, `${name}/**/*`)];
       }),
       ...extraFiles.map(path => watcher(path, escape(basename(path)))),
-      ...[...compilerContextPaths].map(path => ({
-        ...watcher(path, escape(basename(path))), kind: WatchKind.Change,
-      })),
+      ...[...compilerContextPaths].map(path => watcher(path, escape(basename(path)))),
     ];
     if (compilerProject?.format) {
       watchers.push({
@@ -550,6 +548,7 @@ export function startServer(args: string[]): void {
         .filter(([path]) => !compilerPaths?.has(path))
         .flatMap(([path, selected]) => [path, selected]));
       watchCompilerSources();
+      if (project?.formatError) throw project.formatError;
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
         const identity = documentIdentities.get(uri);

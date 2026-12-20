@@ -239,8 +239,11 @@ it('resolves conventional story formats from the compiler project root (#490)', 
   expect(cliFrom(src, 'check', '--format=json', 'story.tw').stdout).toContain('SP100');
 });
 
-it('resolves compiler-named media destinations including a name collision (#491)', async () => {
-  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","bell.wav"]}');
+it.each([false, true])('resolves compiler-named media destinations with previous output present: %s (#491)', async outputPresent => {
+  if (outputPresent) writeFileSync(join(directory, 'output.html'), '<html>Previous build</html>');
+  writeFileSync(join(directory, 'twee-ts.config.json'), outputPresent
+    ? '{"sources":["."],"output":"output.html"}'
+    : '{"sources":["story.tw","bell.wav"]}');
   const story = join(directory, 'story.tw');
   const wave = Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000', 'hex');
   writeFileSync(join(directory, 'bell.wav'), wave);
@@ -279,6 +282,18 @@ it('uses the effective compiler StoryData in mixed Twee and HTML sources (#493)'
   writeFileSync(config, '{"sources":["base.html","story.tw"]}');
   expect(cli('check', '--format=json', 'story.tw').stdout).toContain('SP100');
   expect((await checkFormatting('story.tw', directory)).needsFormatting).toEqual(['story.tw']);
+});
+
+it('withholds formatting when a compiler-selected HTML import cannot be decoded (#493)', async () => {
+  const source = '::  Start\n';
+  const story = join(directory, 'story.tw');
+  writeFileSync(story, source);
+  writeFileSync(join(directory, 'base.html'), '<html>Incomplete export</html>');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","base.html"]}');
+  const result = cli('format', 'story.tw');
+  expect(result.stderr).toContain('Cannot determine the story format');
+  expect(readFileSync(story, 'utf8')).toBe(source);
+  await expect(formatFiles('story.tw', directory)).rejects.toThrow('Cannot determine the story format');
 });
 
 it.each([['story.tw', true], ['story.tw2', false]])('checks Twee 2 input %s and preserves the legacy header (#494)', async (file, twee2Compat) => {

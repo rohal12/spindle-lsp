@@ -1331,6 +1331,35 @@ describe('Integration: LSP server over stdio', () => {
     await session.waitForDiagnostics(uri, hasCode('SP100'), beforeReplace);
   });
 
+  it('resumes formatting after a failed compiler HTML import is repaired (#493)', async () => {
+    const source = '::  Start\n{unknownMacro}\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["src"]}',
+    });
+    const src = join(dir, 'src');
+    mkdirSync(src);
+    writeFileSync(join(src, 'story.tw'), source);
+    writeFileSync(join(src, 'base.html'), '<html>Incomplete export</html>');
+    const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const uri = uriFor(src, 'story.tw');
+    await didOpen(session, uri, source);
+    const format = () => session.conn.sendRequest<TextEdit[] | null>('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(await format()).toBeNull();
+    expect(session.watchers).toContainEqual({
+      globPattern: { baseUri: pathToFileURL(src).href, pattern: 'base.html' },
+    });
+
+    writeFileSync(join(src, 'base.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+      + '<tw-passagedata pid="1" name="Start">Hello</tw-passagedata></tw-storydata>');
+    await watchedFileChanged(session, uriFor(src, 'base.html'), 2);
+    await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(await format()).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Start') })]);
+  });
+
   it('refreshes links and symbols on directory-only events below a compiler source root (#495)', async () => {
     const dir = makeTempWorkspace({
       'twee-ts.config.json': '{"sources":["src"]}',

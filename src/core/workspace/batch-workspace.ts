@@ -14,6 +14,7 @@ export async function createBatchWorkspace(
 ): Promise<WorkspaceModel> {
   const { root, compilerProject, standalone } = options?.project
     ?? await resolveBatchProject(files, cwd, options?.selectedPaths);
+  if (compilerProject?.formatError) throw compilerProject.formatError;
   const commonDir = compilerProject ? root : commonDirectory(files);
   const config = projectConfig ?? loadConfigFromDisk(findConfigRoot(commonDir));
   // An ancestor config must not bypass a nearer project Spindle installation.
