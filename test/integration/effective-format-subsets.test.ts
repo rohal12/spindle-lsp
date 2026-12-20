@@ -137,6 +137,10 @@ it('blocks formatting when compiler-selected metadata cannot be read (#478)', as
     expect(JSON.stringify(response.content)).toContain('Cannot determine the story format');
   }, ['--import', preload]);
   expect(readFileSync(story, 'utf8')).toBe(source);
+  rmSync(meta);
+  const missing = cli('format', '--check');
+  expect(missing.status, missing.stderr).toBe(1);
+  expect(missing.stdout).toContain('story.tw');
 });
 
 it('uses compiler sources for implicit CLI and MCP selections, including case-variant Twee files (#479, #482)', async () => {
@@ -174,6 +178,9 @@ it('loads selected standalone JavaScript and ignores excluded JavaScript (#480)'
   const checked = cli('check', '--format=json', selected);
   expect(checked.stdout).toContain('Unknown macro {excludedMacro}');
   expect(checked.stdout).not.toContain('Unknown macro {externalMacro}');
+  const explicit = cli('check', '--format=json', selected, 'project/exclude.js');
+  expect(explicit.stdout).toContain('[]');
+  expect(explicit.status, explicit.stderr).toBe(0);
 });
 
 it('preserves hard-linked files when formatting in place (#483)', async () => {

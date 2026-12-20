@@ -1331,6 +1331,39 @@ describe('Integration: LSP server over stdio', () => {
     await session.waitForDiagnostics(uri, hasCode('SP100'), beforeReplace);
   });
 
+  it('refreshes the editor format gate when an external local format changes (#477)', async () => {
+    const parent = makeTempWorkspace();
+    const dir = join(parent, 'project');
+    const formats = join(parent, 'formats');
+    const folder = join(formats, 'pinned');
+    mkdirSync(dir);
+    mkdirSync(folder, { recursive: true });
+    const config = { sources: ['.'], formatId: 'pinned', formatPaths: ['../formats'] };
+    writeFileSync(join(dir, 'twee-ts.config.json'), JSON.stringify(config));
+    writeFileSync(join(dir, 'story.tw'), '::  Start\n{unknownMacro}\n');
+    const writeFormat = (name: string) => writeFileSync(join(folder, 'format.js'), `window.storyFormat(${JSON.stringify({
+      name, version: '2.0.0', source: '<html><head></head><body>{{STORY_DATA}}</body></html>',
+    })});`);
+    writeFormat('Spindle');
+    const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const uri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(session.watchers).toContainEqual({
+      globPattern: { baseUri: pathToFileURL(parent).href, pattern: 'formats/**/*' },
+    });
+    const format = () => session.conn.sendRequest<TextEdit[] | null>('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(await format()).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Start') })]);
+    const before = session.publishes.length;
+    writeFormat('SugarCube');
+    await watchedFileChanged(session, uriFor(folder, 'format.js'), 2);
+    await session.waitForDiagnostics(uri, items => items.length === 0, before);
+    expect(await format()).toBeNull();
+  });
+
   it('refreshes compiler-selected external JavaScript macros without discovering excluded scripts (#480)', async () => {
     const parent = makeTempWorkspace();
     const dir = join(parent, 'project');

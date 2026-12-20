@@ -385,7 +385,7 @@ export class WorkspaceModel extends EventEmitter {
       if (!text) continue;
 
       if (this.isMacroSource(uri)) {
-        if (!this.compilerSources || this.compilerSources.get(this.diskUri(uri)) === 'script') {
+        if (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script') {
           for (const macro of discoverMacros(text)) found.push(macro);
         }
         continue;

@@ -129,6 +129,7 @@ export function startServer(args: string[]): void {
   let workspaceManifests: ReturnType<typeof spindleWorkspaceManifests> = [];
   let compilerPaths: CompilerSources | undefined;
   let compilerInputs = new Set<string>();
+  let compilerFormatDirs = new Set<string>();
   let startupWarning: string | undefined;
   let scanRevision = 0;
   let rescanPending = false;
@@ -280,6 +281,10 @@ export function startServer(args: string[]): void {
         // The global source globs already cover descendants inside the root.
         return [watcher(path, name), ...(outsideProject(path) ? [TWEE_SOURCE_GLOB, COMPILER_SCRIPT_GLOB]
           .map(pattern => watcher(path, `${name}/${pattern}`)) : [])];
+      }),
+      ...[...compilerFormatDirs].flatMap(path => {
+        const name = escape(basename(path));
+        return [watcher(path, name), watcher(path, `${name}/**/*`)];
       }),
       ...extraFiles.map(path => watcher(path, escape(basename(path)))),
     ];
@@ -518,10 +523,8 @@ export function startServer(args: string[]): void {
       const paths = root ? await findProjectSources(root, project?.sources) : [];
       if (revision !== scanRevision) return;
       compilerPaths = project?.sources;
-      compilerInputs = new Set((project?.inputs ?? []).filter(input => input !== '-').flatMap(input => {
-        const target = realPath(input);
-        return target ? [resolve(input), target] : [resolve(input)];
-      }));
+      compilerInputs = watchedPaths(project?.inputs?.filter(input => input !== '-'));
+      compilerFormatDirs = watchedPaths(project?.formatDirs);
       watchCompilerSources();
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
@@ -566,6 +569,13 @@ export function startServer(args: string[]): void {
     }
   }
 
+  function watchedPaths(paths: readonly string[] = []): Set<string> {
+    return new Set(paths.flatMap(path => {
+      const target = realPath(path);
+      return target ? [resolve(path), target] : [resolve(path)];
+    }));
+  }
+
   connection.onDidChangeWatchedFiles(({ changes }) => {
     if (!workspace) return;
 
@@ -581,6 +591,7 @@ export function startServer(args: string[]): void {
       if (workspaceRoot && realWorkspaceRoot && workspaceRoot !== realWorkspaceRoot && isWithin(fsPath, workspaceRoot)) {
         fsPath = resolve(realWorkspaceRoot, relative(workspaceRoot, fsPath));
       }
+      if ([...compilerFormatDirs].some(dir => isWithin(fsPath, dir))) rootsChanged = true;
       const configFile = isConfigFileUri(change.uri);
       const name = basename(fsPath);
       const compilerConfigFile = name === COMPILER_CONFIG_FILENAME;

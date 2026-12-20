@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { createRequire as createCompilerRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { TweeTsConfig } from '@rohal12/twee-ts';
 import { isRegularFile } from './regular-files.js';
 
@@ -16,6 +16,7 @@ export interface CompilerProject {
   root: string;
   sources?: CompilerSources;
   inputs: readonly string[];
+  formatDirs?: readonly string[];
   tagAliases?: TagAliases;
   startPassage?: string;
   format?: { name: string; isTwine2: boolean; version?: string };
@@ -34,7 +35,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
   const file = join(root, COMPILER_CONFIG_FILENAME);
   if (!lstatSync(file, { throwIfNoEntry: false })) return undefined;
   if (!isRegularFile(file)) throw new Error(`Expected a regular file: ${file}`);
-  const { compile, loadConfigFile, TweeTsError } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  const { compile, getFormatSearchDirs, loadConfigFile, TweeTsError } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const config = loadConfigFile(file);
   let sources: Map<string, 'story' | 'script'> | undefined;
   if (config.sources) {
@@ -48,15 +49,17 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     }
     // An unreadable story can contain effective StoryData. File diagnostics
     // also name sources that failed before the compiler could list them.
-    for (const { file, line } of diagnostics) {
-      if (!file || line !== undefined || !isTweeFile(file)) continue;
+    for (const { level, file, line } of diagnostics) {
+      if (level !== 'error' || !file || line !== undefined || !isTweeFile(file)) continue;
       const identity = sourceIdentity(file);
       if (identity !== output && !sources.has(identity)) sources.set(identity, 'story');
     }
   }
 
   let format: CompilerProject['format'];
+  let formatDirs: string[] | undefined;
   if (config.formatId) {
+    formatDirs = getFormatSearchDirs(config.formatPaths, config.useTweegoPath);
     // Ask the compiler to resolve the ID (including pinned folder names).
     // Use a small in-memory story and let the compiler consult local/cache
     // candidates without downloading formats while editing or checking files.
@@ -72,12 +75,13 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
         noRemote: true,
       });
       format = result.format;
+      if (result.format) formatDirs.push(dirname(result.format.filename));
     } catch (error) {
       if (!(error instanceof TweeTsError) || error.code !== 'BUILD_FAILED') throw error;
     }
     format ??= { name: config.formatId, isTwine2: false };
   }
-  return { root, sources, inputs: config.sources ?? [], tagAliases: config.tagAliases, startPassage: config.startPassage || undefined, format };
+  return { root, sources, inputs: config.sources ?? [], formatDirs, tagAliases: config.tagAliases, startPassage: config.startPassage || undefined, format };
 }
 
 function sourceIdentity(file: string): string {
