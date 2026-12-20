@@ -297,35 +297,8 @@ export function startServer(args: string[]): void {
 
     // Initial workspace scan — deferred so it doesn't block request processing
     if (workspace) {
-      setImmediate(async () => {
-        try {
-          const fileContents = new Map<string, string>();
-          let root: string | undefined;
-          let revision: number;
-          let scan: Awaited<ReturnType<typeof scanProject>>;
-          do {
-            revision = scanRevision;
-            root = realProjectRoot;
-            scan = await scanProject(root);
-          } while (revision !== scanRevision);
-          compilerPaths = scan.compilerPaths;
-          workspace.setCompilerProject(scan.aliases, compilerPaths);
-          for (const path of scan.paths) {
-            const uri = fsPathToUri(path);
-            if (editorUris.has(uri) || !canDiscoverWorkspaceFile(path)) continue;
-            const text = readDiskSource(uri, path);
-            if (text !== undefined) fileContents.set(uri, text);
-          }
-          console.error('[spindle-lsp] scanned', fileContents.size, 'files from root:', root ?? 'undefined');
-          workspace.initialize(fileContents);
-          console.error('[spindle-lsp] workspace initialized, macros:', workspace.macros.getAllMacros().length);
-        } catch (err) {
-          console.error('[spindle-lsp] workspace scan failed:', err);
-        } finally {
-          // Failed scans release pending requests too, without enabling edits
-          // against a partial model.
-          completeInitialScan();
-        }
+      setImmediate(() => {
+        if (scanRevision === 0) void scanWorkspace();
       });
     }
   });
@@ -378,7 +351,6 @@ export function startServer(args: string[]): void {
   function belongsToModel(fsPath: string): boolean {
     if (!isAbsolute(fsPath)) return true;
     if (isInOtherWorkspace(fsPath, workspaceRoot)) return false;
-    if (compilerPaths?.has(fsPath)) return true;
     if (!workspaceRoot || !projectRoot || !realProjectRoot) return true;
 
     const directory = dirname(fsPath);
@@ -386,6 +358,8 @@ export function startServer(args: string[]): void {
     // An unsaved file can still be in a linked directory.
     const realDirectory = target ? dirname(target) : realPath(directory) ?? directory;
     if (isInOtherWorkspace(target ?? realDirectory, realWorkspaceRoot, true)) return false;
+    if (compilerPaths?.has(target ?? fsPath)) return true;
+    if (compilerPaths && isTweeFile(fsPath)) return false;
     if (realDirectory !== directory && isWithin(directory, workspaceRoot)
       && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
     return findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
@@ -393,7 +367,7 @@ export function startServer(args: string[]): void {
 
   /** Match automatic discovery when an editor buffer no longer owns a source. */
   function canDiscoverWorkspaceFile(fsPath: string): boolean {
-    if (compilerPaths && isTweeFile(fsPath)) {
+    if (compilerPaths && isStorySource(fsPath)) {
       return compilerPaths.has(fsPath) && isRegularFile(fsPath) && belongsToModel(fsPath);
     }
     return (isTweeFile(fsPath) || isMacroSource(fsPath))
@@ -460,12 +434,16 @@ export function startServer(args: string[]): void {
 
   // --- File watcher events ---
 
+  function isStorySource(fsPath: string): boolean {
+    return isTweeFile(fsPath) || compilerPaths?.has(fsPath) === true;
+  }
+
   function readDiskSource(uri: string, fsPath: string): string | undefined {
     unreadableStories.delete(uri);
     try {
-      return isTweeFile(fsPath) ? readFormatContextSource(fsPath) : readRegularFile(fsPath);
+      return isStorySource(fsPath) ? readFormatContextSource(fsPath) : readRegularFile(fsPath);
     } catch (error) {
-      if (isTweeFile(fsPath)) {
+      if (isStorySource(fsPath)) {
         unreadableStories.add(uri);
         console.error('[spindle-lsp]', error);
       }
@@ -504,15 +482,20 @@ export function startServer(args: string[]): void {
     const previousRoot = realProjectRoot;
     updateProjectRoots(root);
     if (realProjectRoot !== previousRoot) watchProjectRoot();
+    void scanWorkspace();
+  }
+
+  async function scanWorkspace(): Promise<void> {
     const revision = ++scanRevision;
-    if (!workspace.initialized) return;
     rescanPending = true;
-    void scanProject(realProjectRoot).then(scan => {
+    try {
+      const scan = await scanProject(realProjectRoot);
       if (revision !== scanRevision) return;
       compilerPaths = scan.compilerPaths;
       for (const uri of workspace.documents.getUris()) {
+        const path = uriToFsPath(uri);
         const identity = documentIdentities.get(uri);
-        if (identity ? belongsToModel(uriToFsPath(uri)) : canDiscoverWorkspaceFile(uriToFsPath(uri))) continue;
+        if (identity ? belongsToModel(path) : canDiscoverWorkspaceFile(path)) continue;
         if (identity) editorUris.delete(identity);
         workspace.documents.close(uri);
       }
@@ -523,19 +506,28 @@ export function startServer(args: string[]): void {
         const identity = documentIdentities.get(doc.uri)!;
         if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
       }
+      const initialContents = new Map<string, string>();
       for (const path of scan.paths) {
         const uri = fsPathToUri(path);
-        if (!editorUris.has(uri) && !workspace.documents.has(uri)) refreshDiskDocument(uri, path);
+        if (editorUris.has(uri) || workspace.documents.has(uri) || !canDiscoverWorkspaceFile(path)) continue;
+        const text = readDiskSource(uri, path);
+        if (text === undefined) continue;
+        if (workspace.initialized) workspace.documents.update(uri, text);
+        else initialContents.set(uri, text);
       }
       workspace.setCompilerProject(scan.aliases, compilerPaths);
+      if (!workspace.initialized) workspace.initialize(initialContents);
       rescanFailed = false;
-    }).catch(error => {
+    } catch (error) {
       if (revision !== scanRevision) return;
       rescanFailed = true;
-      console.error('[spindle-lsp] workspace rescan failed:', error);
-    }).finally(() => {
-      if (revision === scanRevision) rescanPending = false;
-    });
+      console.error('[spindle-lsp] workspace scan failed:', error);
+    } finally {
+      if (revision === scanRevision) {
+        rescanPending = false;
+        completeInitialScan();
+      }
+    }
   }
 
   connection.onDidChangeWatchedFiles(({ changes }) => {
@@ -576,7 +568,12 @@ export function startServer(args: string[]): void {
         continue;
       }
 
-      if (compilerPaths && isTweeFile(fsPath) && change.type !== FileChangeType.Changed) rootsChanged = true;
+      if (compilerPaths && isStorySource(fsPath)) {
+        const target = realPath(fsPath);
+        const selected = target !== undefined && compilerPaths.has(target);
+        if (change.type !== FileChangeType.Changed || !selected) rootsChanged = true;
+        if (selected) fsPath = target;
+      }
 
       // The editor owns open documents: ignore disk changes/deletions until
       // didClose, which re-reads the file from disk (or removes it).

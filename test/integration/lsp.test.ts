@@ -1231,6 +1231,10 @@ describe('Integration: LSP server over stdio', () => {
     });
     expect(await format()).toEqual([expect.objectContaining({ newText: story.replace('::  ', ':: ') })]);
 
+    const draftUri = uriFor(dir, 'z-draft.tw');
+    await didOpen(session, draftUri, ':: StoryData\n{"format":"SugarCube"}\n');
+    expect(await format()).toEqual([expect.objectContaining({ newText: story.replace('::  ', ':: ') })]);
+
     const before = session.publishes.length;
     writeFileSync(join(dir, config), '{"sources":["src"]}');
     await watchedFileChanged(session, uriFor(dir, config), 2);
@@ -1241,6 +1245,25 @@ describe('Integration: LSP server over stdio', () => {
     await watchedFileChanged(session, uriFor(dir, config), 2);
     await session.waitForDiagnostics(uri, items => items.length === 0, after);
     expect(await format()).toBeNull();
+
+    const afterDraft = session.publishes.length;
+    writeFileSync(join(dir, config), '{"sources":["src"]}');
+    await watchedFileChanged(session, uriFor(dir, config), 2);
+    await session.waitForDiagnostics(uri, hasCode('SP100'), afterDraft);
+    expect(await format()).toEqual([expect.objectContaining({ newText: story.replace('::  ', ':: ') })]);
+  });
+
+  it('recovers the initial project scan after a compiler config is corrected', async () => {
+    const dir = makeTempWorkspace({ 'twee-ts.config.json': '{', 'story.tw': '::  Start\n' });
+    const session = await startLsp(dir);
+    const format = () => session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri: uriFor(dir, 'story.tw') }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(await format()).toBeNull();
+
+    writeFileSync(join(dir, 'twee-ts.config.json'), '{"sources":["story.tw"]}');
+    await watchedFileChanged(session, uriFor(dir, 'twee-ts.config.json'), 2);
+    await expect.poll(format).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
   });
 
   it('versions a direct quick fix against the buffer used to compute it (#449)', async () => {
@@ -1504,13 +1527,14 @@ describe('Integration: LSP server over stdio', () => {
     await expect.poll(format).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
   });
 
-  it('uses one identity for definition and rename through a story symlink (#438)', async () => {
+  it.each([false, true])('uses one identity for definition and rename through a story symlink (#438, compiler configured=%s)', async configured => {
     const disk = ':: Start\n[[Lobby]]\n:: Lobby\nFrom disk.\n';
     const editor = ':: Start\n[[Lobby]]\n\n:: Lobby\nFrom editor.\n';
     const dir = makeTempWorkspace({ 'a.tw': disk });
     const diskUri = uriFor(dir, 'a.tw');
     const editorUri = uriFor(dir, 'z.tw');
     symlinkSync('a.tw', join(dir, 'z.tw'));
+    if (configured) writeFileSync(join(dir, 'twee-ts.config.json'), '{"sources":["z.tw","a.tw"]}');
     const session = await startLsp(dir);
     const at = { textDocument: { uri: diskUri }, position: { line: 1, character: 4 } };
     const verify = async (uri: string, line: number) => {

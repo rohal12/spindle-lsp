@@ -8,7 +8,9 @@ import { findConfigFile } from './config-loader.js';
 import { compareSourcePaths } from './source-order.js';
 import { isRegularFile, readRegularFile } from './regular-files.js';
 import { readFormatContextSource } from './format-context-source.js';
-import { COMPILER_CONFIG_FILENAME } from './compiler-project.js';
+import { COMPILER_CONFIG_FILENAME, isTweeFile } from './compiler-project.js';
+
+export { isTweeFile };
 
 /**
  * JavaScript/TypeScript files scanned for `Story.defineMacro({...})` calls.
@@ -17,11 +19,6 @@ const MACRO_SOURCE_PATTERN = /\.[cm]?[jt]s$/i;
 
 /** Glob matching {@link MACRO_SOURCE_PATTERN}. */
 export const MACRO_SOURCE_GLOB = '**/*.{[jJtT][sS],[cCmM][jJtT][sS]}';
-
-/** Whether a path names a Twee story source. */
-export function isTweeFile(path: string): boolean {
-  return path.endsWith('.tw') || path.endsWith('.twee');
-}
 
 /**
  * Directories excluded from automatic project source discovery:
@@ -87,7 +84,7 @@ export function findMacroSourceFiles(root: string): Promise<string[]> {
 /** Discover all story and macro sources under the same project root. */
 export async function findProjectSources(root: string, compilerPaths?: ReadonlySet<string>): Promise<string[]> {
   const [stories, macros] = await Promise.all([
-    compilerPaths ? [...compilerPaths].filter(isTweeFile) : findProjectFiles(root, '**/*.{tw,twee}'),
+    compilerPaths ? [...compilerPaths] : findProjectFiles(root, '**/*.{tw,twee}'),
     findMacroSourceFiles(root),
   ]);
   return [...stories, ...macros];
@@ -167,7 +164,7 @@ export async function addProjectSources(
     if (!compilerPaths?.has(filePath) && findProjectRoot(dirname(filePath), root) !== root) continue;
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
-    if (isTweeFile(filePath)) {
+    if (isTweeFile(filePath) || compilerPaths?.has(filePath)) {
       const text = readFormatContextSource(filePath);
       if (text !== undefined) contents.set(uri, text);
       continue;

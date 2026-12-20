@@ -1,4 +1,4 @@
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { createRequire as createCompilerRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import type { TweeTsConfig } from '@rohal12/twee-ts';
@@ -8,6 +8,11 @@ const requireCompiler = createCompilerRequire(import.meta.url);
 
 export const COMPILER_CONFIG_FILENAME = 'twee-ts.config.json';
 export type TagAliases = NonNullable<TweeTsConfig['tagAliases']>;
+
+/** Whether a path names a Twee story source. */
+export function isTweeFile(path: string): boolean {
+  return path.endsWith('.tw') || path.endsWith('.twee');
+}
 
 export function readCompilerConfig(root: string): TweeTsConfig | null {
   const file = join(root, COMPILER_CONFIG_FILENAME);
@@ -22,8 +27,16 @@ export async function compilerSourcePaths(config: TweeTsConfig | null): Promise<
   if (!config?.sources) return undefined;
   const { compile } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const { stats } = await compile({ sources: config.sources, exclude: config.exclude, outputMode: 'twee3' });
-  const output = config.output && config.output !== '-' ? resolve(config.output) : undefined;
-  return new Set(stats.files.map(file => resolve(file)).filter(file => file !== output));
+  const output = config.output && config.output !== '-' ? sourceIdentity(config.output) : undefined;
+  return new Set(stats.files.filter(isTweeFile).map(sourceIdentity).filter(file => file !== output));
+}
+
+function sourceIdentity(file: string): string {
+  try {
+    return realpathSync.native(file);
+  } catch {
+    return resolve(file);
+  }
 }
 
 /** Resolve roles without changing any text or offsets from the authored header. */

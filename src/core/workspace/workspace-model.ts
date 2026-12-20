@@ -255,7 +255,7 @@ export class WorkspaceModel extends EventEmitter {
     const selected = this.sourcePaths?.get(uri);
     if (selected) return isMacroSource(selected);
     const disk = this.diskUri(uri);
-    return !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
+    return !this.compilerOrder.has(disk) && !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
   }
 
   /**
