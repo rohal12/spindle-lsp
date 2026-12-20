@@ -1,6 +1,6 @@
 import { splitLines } from '../core/text.js';
 import { createRequire as createFormatRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { TextEdit } from 'vscode-languageserver';
 import type { Range } from '../core/types.js';
@@ -8,7 +8,8 @@ import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js'
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
-import { resolvePassageTags, type CompilerProject, type TagAliases } from '../core/workspace/compiler-project.js';
+import { resolvePassageTags, type TagAliases } from '../core/workspace/compiler-project.js';
+import type { BatchProject } from '../core/workspace/file-inputs.js';
 import { isTweeFile } from '../core/workspace/macro-sources.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
@@ -33,6 +34,8 @@ export interface FormatOptions {
   /** If set, wrap prose lines exceeding this character count. */
   maxLineLength?: number;
 }
+
+export const LEGACY_FORMAT_NOTE = 'Skipped Twee 2 sources to preserve their passage headers.';
 
 // ---------------------------------------------------------------------------
 // Patterns
@@ -62,16 +65,17 @@ export async function buildProjectFormatContext(
   files: string[],
   contents: Map<string, string>,
   cwd = process.cwd(),
-  compilerProject?: CompilerProject,
-): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean; tagAliases?: TagAliases }> {
+  options?: { project: BatchProject; selectedPaths: ReadonlyMap<string, string> },
+): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean; tagAliases?: TagAliases; legacyFiles: ReadonlySet<string> }> {
   // The selector limits writes, while sibling stories still define effective roles.
-  const workspace = await createBatchWorkspace(files, contents, undefined, cwd, { compilerProject });
+  const workspace = await createBatchWorkspace(files, contents, undefined, cwd, options);
   try {
     return {
       format: { name: workspace.storyFormat, isSpindle: workspace.isSpindleProject() },
       target: workspace.target,
       isBlock: snapshotIsBlock(workspace),
       tagAliases: workspace.tagAliases,
+      legacyFiles: new Set(files.filter(path => workspace.usesTwee2(pathToFileURL(path).href))),
     };
   } finally {
     workspace.dispose();
@@ -339,7 +343,7 @@ export const formatPlugin: SpindlePlugin = {
 
     function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] | null {
       const languageId = ctx.documentLanguageId?.(uri);
-      if (ctx.workspace.isMacroSource(uri) || !isStoryDocument(uri, languageId)) return [];
+      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.usesTwee2(uri) || !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
       const doc = TextDocument.create(uri, 'twee', 0, text);

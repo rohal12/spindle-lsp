@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseNodeArgs } from 'node:util';
 import { resolveInputTargets, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
 
-import { buildProjectFormatContext, formatDocument } from '../plugins/format.js';
+import { buildProjectFormatContext, formatDocument, LEGACY_FORMAT_NOTE } from '../plugins/format.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import { escapeTerminalText } from './terminal-text.js';
@@ -54,7 +54,7 @@ async function formatBatch(args: string[]): Promise<number> {
   const options = parseArgs(args);
   const cwd = process.cwd();
 
-  const { selected, compilerProject } = await resolveInputTargets(options.patterns, cwd, true);
+  const { selected, project } = await resolveInputTargets(options.patterns, cwd, true);
   const uniqueFiles = [...selected.keys()];
   const texts = readFileContents(uniqueFiles);
 
@@ -64,7 +64,9 @@ async function formatBatch(args: string[]): Promise<number> {
   }
 
   const contents = new Map([...texts].map(([path, text]) => [pathToFileURL(path).href, text]));
-  const { format: storyFormat, target, isBlock, tagAliases } = await buildProjectFormatContext(uniqueFiles, contents, cwd, compilerProject);
+  const { format: storyFormat, target, isBlock, tagAliases, legacyFiles } = await buildProjectFormatContext(
+    uniqueFiles, contents, cwd, { selectedPaths: selected, project },
+  );
   // The project's effective StoryData authorizes formatting, even for a subset.
   if (!storyFormat.isSpindle) {
     console.error(escapeTerminalText(skippedFormatNote(storyFormat)));
@@ -74,6 +76,7 @@ async function formatBatch(args: string[]): Promise<number> {
   // Spindle reads the markup by the rules of its release: say so when the
   // project's is older than the one this formatter follows
   if (!target.supported) console.error(escapeTerminalText(`Warning: ${unsupportedVersionMessage(target)}`));
+  if (legacyFiles.size > 0) console.error(LEGACY_FORMAT_NOTE);
 
   const formatOpts = { isBlock, tagAliases, maxLineLength: options.maxLineLength ?? undefined };
 
@@ -81,6 +84,7 @@ async function formatBatch(args: string[]): Promise<number> {
   let failed = false;
 
   for (const [filePath, text] of texts) {
+    if (legacyFiles.has(filePath)) continue;
     try {
       const formatted = await formatDocument(text, { ...formatOpts, filePath });
 

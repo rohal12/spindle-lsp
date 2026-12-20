@@ -232,10 +232,13 @@ function linkable(name: string): boolean {
 }
 
 function getPassageNameCompletions(workspace: WorkspaceModel): CompletionItem[] {
-  return workspace.passages.getEffectivePassages().filter(p => isRuntimePassage(p) && !isSpecialPassage(p.name) && linkable(p.name)).map(p => ({
+  const passages = workspace.passages.getEffectivePassages();
+  const authored = new Set(passages.map(passage => passage.name));
+  const media = workspace.compilerMedia.filter(passage => !authored.has(passage.name));
+  return [...passages, ...media].filter(p => isRuntimePassage(p) && !isSpecialPassage(p.name) && linkable(p.name)).map(p => ({
     label: p.name,
     kind: 18, // CompletionItemKind.Reference
-    detail: p.uri,
+    detail: 'uri' in p ? p.uri : 'Compiler-generated media',
   }));
 }
 

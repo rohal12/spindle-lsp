@@ -1,5 +1,5 @@
 import type { Passage } from '../types.js';
-import { parsePassageHeader } from '../parsing/passage-parser.js';
+import { legacyPassageHeader, parseCompilerTwee, parsePassageHeader } from '../parsing/passage-parser.js';
 import { splitLines } from '../text.js';
 import { createRequire as createSettingsRequire } from 'node:module';
 import { compareSourceUris } from './source-order.js';
@@ -27,16 +27,19 @@ export class PassageIndex {
    * Parse all passage headers in the given document text and
    * store them, replacing any previous entries for this URI.
    */
-  rebuild(uri: string, text: string, aliases?: TagAliases): void {
+  rebuild(uri: string, text: string, aliases?: TagAliases, twee2Compat = false): void {
     // Remove old entries for this URI
     this.byUri.delete(uri);
     this.sortedUris = null;
 
     const lines = splitLines(text);
     const passages: Passage[] = [];
+    const legacy = twee2Compat && new Map(parseCompilerTwee(text, true).passages
+      .map(passage => [(passage.source?.line ?? 0) - 1, passage]));
 
     for (let i = 0; i < lines.length; i++) {
-      const header = parsePassageHeader(lines[i], i);
+      const parsed = legacy ? legacy.get(i) : undefined;
+      const header = legacy ? parsed && legacyPassageHeader(lines[i], i, parsed) : parsePassageHeader(lines[i], i);
       if (!header) continue;
 
       // Compute the end of the passage content:

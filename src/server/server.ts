@@ -3,6 +3,7 @@ import {
   ProposedFeatures,
   DidChangeWatchedFilesNotification,
   FileChangeType,
+  WatchKind,
   MessageType,
   ShowMessageNotification,
 } from 'vscode-languageserver/node';
@@ -26,7 +27,7 @@ import type { StoryFormat } from '../core/workspace/story-format.js';
 import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
 import {
   COMPILER_CONFIG_FILENAME, COMPILER_SCRIPT_GLOB, isCompilerScript, readCompilerProject, TWEE_SOURCE_GLOB,
-  type CompilerSources,
+  usesTwee2, type CompilerProject, type CompilerSources,
 } from '../core/workspace/compiler-project.js';
 import { spindleWorkspaceManifests, unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
 import {
@@ -128,6 +129,8 @@ export function startServer(args: string[]): void {
   let manifestWatcher: Promise<Disposable | undefined> | undefined;
   let workspaceManifests: ReturnType<typeof spindleWorkspaceManifests> = [];
   let compilerPaths: CompilerSources | undefined;
+  let compilerProject: CompilerProject | undefined;
+  let compilerContextPaths = new Set<string>();
   let compilerInputs = new Set<string>();
   let compilerFormatDirs = new Set<string>();
   let startupWarning: string | undefined;
@@ -277,17 +280,29 @@ export function startServer(args: string[]): void {
     });
     const watchers = [
       ...inputs.flatMap(path => {
-        const name = escape(basename(path));
+        const name = relative(dirname(path), path) || '.';
+        const prefix = name === '.' ? '' : `${escape(name)}/`;
         // The global source globs already cover descendants inside the root.
-        return [watcher(path, name), ...(outsideProject(path) ? [TWEE_SOURCE_GLOB, COMPILER_SCRIPT_GLOB]
-          .map(pattern => watcher(path, `${name}/${pattern}`)) : [])];
+        return [
+          watcher(path, escape(name)),
+          { ...watcher(path, `${prefix}**/*`), kind: WatchKind.Create | WatchKind.Delete },
+          ...(outsideProject(path) ? [TWEE_SOURCE_GLOB, COMPILER_SCRIPT_GLOB]
+            .map(pattern => watcher(path, `${prefix}${pattern}`)) : []),
+        ];
       }),
       ...[...compilerFormatDirs].flatMap(path => {
         const name = escape(basename(path));
         return [watcher(path, name), watcher(path, `${name}/**/*`)];
       }),
       ...extraFiles.map(path => watcher(path, escape(basename(path)))),
+      ...[...compilerContextPaths].map(path => watcher(path, escape(basename(path)))),
     ];
+    if (compilerProject?.format) {
+      watchers.push({
+        globPattern: { baseUri: fsPathToUri(root), pattern: '*' },
+        kind: WatchKind.Create | WatchKind.Delete,
+      });
+    }
     if (JSON.stringify(watchers) === JSON.stringify(compilerWatchers)) return;
     compilerWatchers = watchers;
     watchProjectRoot();
@@ -387,6 +402,7 @@ export function startServer(args: string[]): void {
     const realDirectory = target ? dirname(target) : realPath(directory) ?? directory;
     if (isInOtherWorkspace(target ?? realDirectory, realWorkspaceRoot, true)) return false;
     if (compilerPaths?.has(target ?? fsPath)) return true;
+    if (compilerContextPaths.has(target ?? fsPath)) return false;
     if (compilerPaths && (isTweeFile(fsPath) || isMacroSource(fsPath))) return false;
     if (realDirectory !== directory && isWithin(directory, workspaceRoot)
       && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
@@ -470,7 +486,9 @@ export function startServer(args: string[]): void {
   function readDiskSource(uri: string, fsPath: string): string | undefined {
     unreadableStories.delete(uri);
     try {
-      return isStorySource(fsPath) ? readFormatContextSource(fsPath) : readRegularFile(fsPath);
+      return isStorySource(fsPath)
+        ? readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject))
+        : readRegularFile(fsPath);
     } catch (error) {
       if (isStorySource(fsPath)) {
         unreadableStories.add(uri);
@@ -522,10 +540,15 @@ export function startServer(args: string[]): void {
       const project = root ? await readCompilerProject(root) : undefined;
       const paths = root ? await findProjectSources(root, project?.sources) : [];
       if (revision !== scanRevision) return;
+      compilerProject = project;
       compilerPaths = project?.sources;
       compilerInputs = watchedPaths(project?.inputs?.filter(input => input !== '-'));
       compilerFormatDirs = watchedPaths(project?.formatDirs);
+      compilerContextPaths = watchedPaths([...project?.sourcePaths ?? []]
+        .filter(([path]) => !compilerPaths?.has(path))
+        .flatMap(([path, selected]) => [path, selected]));
       watchCompilerSources();
+      if (project?.formatError) throw project.formatError;
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
         const identity = documentIdentities.get(uri);
@@ -592,6 +615,10 @@ export function startServer(args: string[]): void {
         fsPath = resolve(realWorkspaceRoot, relative(workspaceRoot, fsPath));
       }
       if ([...compilerFormatDirs].some(dir => isWithin(fsPath, dir))) rootsChanged = true;
+      const membershipChange = change.type !== FileChangeType.Changed;
+      if (compilerProject?.format && membershipChange && dirname(fsPath) === realProjectRoot) rootsChanged = true;
+      if (compilerContextPaths.has(fsPath) || (membershipChange
+        && [...compilerInputs].some(input => isWithin(fsPath, input)))) rootsChanged = true;
       const configFile = isConfigFileUri(change.uri);
       const name = basename(fsPath);
       const compilerConfigFile = name === COMPILER_CONFIG_FILENAME;
@@ -618,7 +645,7 @@ export function startServer(args: string[]): void {
       if (compilerPaths && (compilerPaths.has(fsPath) || isTweeFile(fsPath) || isCompilerScript(fsPath) || compilerInputs.has(fsPath))) {
         const target = realPath(fsPath);
         const selected = target !== undefined && compilerPaths.has(target);
-        if (change.type !== FileChangeType.Changed || !selected) rootsChanged = true;
+        if (membershipChange || !selected || (compilerProject?.media?.length && isStorySource(target))) rootsChanged = true;
         if (selected) fsPath = target;
       }
 

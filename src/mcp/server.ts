@@ -8,7 +8,7 @@ import { z } from 'zod';
 
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { computeDiagnostics } from '../plugins/diagnostics.js';
-import { buildProjectFormatContext, formatDocument } from '../plugins/format.js';
+import { buildProjectFormatContext, formatDocument, LEGACY_FORMAT_NOTE } from '../plugins/format.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import type { Diagnostic } from '../core/types.js';
@@ -68,12 +68,12 @@ export async function checkProject(
   severity?: 'error' | 'warning' | 'info' | 'hint',
   cwd: string = process.cwd(),
 ): Promise<{ results: CheckResult[]; skipped?: string }> {
-  const { selected, compilerProject } = await resolveInputTargets(pattern === undefined ? [] : [pattern], cwd);
+  const { selected, project } = await resolveInputTargets(pattern === undefined ? [] : [pattern], cwd);
   const files = [...selected.keys()];
   if (files.length === 0) return { results: [] };
 
   const fileContents = readFiles(files);
-  const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd, { selectedPaths: selected, compilerProject });
+  const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd, { selectedPaths: selected, project });
 
   try {
     if (!workspace.isSpindleProject()) {
@@ -114,7 +114,7 @@ export interface FormatResult {
   formatted: number;
   unchanged: number;
   files: string[];
-  /** Why nothing was formatted: the files belong to a story in another format. */
+  /** Why some or all selected files were skipped. */
   skipped?: string;
   /** The project's Spindle is older than the oldest supported release. */
   warning?: string;
@@ -145,7 +145,7 @@ export async function formatFiles(pattern: string | undefined, cwd: string = pro
 export interface FormatCheckResult {
   needsFormatting: string[];
   alreadyFormatted: string[];
-  /** Why nothing was checked: the files belong to a story in another format. */
+  /** Why some or all selected files were skipped. */
   skipped?: string;
   /** The project's Spindle is older than the oldest supported release. */
   warning?: string;
@@ -175,15 +175,18 @@ async function visitFormattedFiles(
   cwd: string,
   visit: (filePath: string, text: string, formatted: string, selectedPath: string) => void,
 ): Promise<{ skipped?: string; warning?: string }> {
-  const { selected, compilerProject } = await resolveInputTargets(pattern === undefined ? [] : [pattern], cwd, true);
+  const { selected, project } = await resolveInputTargets(pattern === undefined ? [] : [pattern], cwd, true);
   const files = [...selected.keys()];
   if (files.length === 0) return {};
   const contents = readFiles(files);
-  const { format, target, isBlock, tagAliases } = await buildProjectFormatContext(files, contents, cwd, compilerProject);
+  const { format, target, isBlock, tagAliases, legacyFiles } = await buildProjectFormatContext(
+    files, contents, cwd, { selectedPaths: selected, project },
+  );
   if (!format.isSpindle) return { skipped: skippedFormatNote(format) };
   const warning = target.supported ? undefined : unsupportedVersionMessage(target);
 
   for (const filePath of files) {
+    if (legacyFiles.has(filePath)) continue;
     const text = contents.get(pathToFileURL(filePath).toString());
     if (text === undefined) continue;
     try {
@@ -193,7 +196,7 @@ async function visitFormattedFiles(
     }
   }
 
-  return warning ? { warning } : {};
+  return { ...(warning && { warning }), ...(legacyFiles.size > 0 && { skipped: LEGACY_FORMAT_NOTE }) };
 }
 
 // ---------------------------------------------------------------------------

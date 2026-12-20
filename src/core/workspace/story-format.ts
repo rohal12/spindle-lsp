@@ -51,7 +51,7 @@ export function readStoryDataFormat(content: string): string | undefined {
  * names Spindle or no format. Undefined if the compiler reads no version
  * or the effective format names another story format.
  */
-function readStoryDataFormatVersion(content: string): string | undefined {
+export function readStoryDataFormatVersion(content: string): string | undefined {
   const metadata = readStoryData(content);
   if (metadata.format.trim() && !isSpindleFormatName(metadata.format)) {
     return undefined;

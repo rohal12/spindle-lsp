@@ -8,7 +8,7 @@ import { findConfigFile } from './config-loader.js';
 import { compareSourcePaths } from './source-order.js';
 import { isRegularFile, readRegularFile } from './regular-files.js';
 import { readFormatContextSource } from './format-context-source.js';
-import { COMPILER_CONFIG_FILENAME, isTweeFile, TWEE_SOURCE_GLOB, type CompilerSources } from './compiler-project.js';
+import { COMPILER_CONFIG_FILENAME, isTweeFile, TWEE_SOURCE_GLOB, usesTwee2, type CompilerProject, type CompilerSources } from './compiler-project.js';
 
 export { isTweeFile };
 
@@ -159,14 +159,15 @@ export function findProjectRoot(dir: string, fallback = dir): string {
 export async function addProjectSources(
   contents: Map<string, string>,
   root: string,
-  compilerPaths?: CompilerSources,
+  compilerProject?: CompilerProject,
 ): Promise<void> {
+  const compilerPaths = compilerProject?.sources;
   for (const filePath of await findProjectSources(root, compilerPaths)) {
     if (!compilerPaths?.has(filePath) && findProjectRoot(dirname(filePath), root) !== root) continue;
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
     if ((compilerPaths?.get(filePath) ?? (isTweeFile(filePath) ? 'story' : 'script')) === 'story') {
-      const text = readFormatContextSource(filePath);
+      const text = readFormatContextSource(filePath, usesTwee2(compilerProject?.sourcePaths?.get(filePath) ?? filePath, compilerProject));
       if (text !== undefined) contents.set(uri, text);
       continue;
     }

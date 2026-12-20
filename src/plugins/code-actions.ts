@@ -574,6 +574,7 @@ function passageCreation(uri: string, name: string, workspace: WorkspaceModel, a
   const text = workspace.documents.getText(uri);
   const encoded = encodePassageName(name);
   if (text === undefined || workspace.passages.getPassage(name) || encoded === undefined || !emptyPassageIsDestination(name)) return;
+  if (workspace.compilerMedia.some(passage => passage.name === name)) return;
   const edit = append(`\n:: ${encoded}\n`);
   return {
     title: `Create passage '${name}'`, kind: 'quickfix',
