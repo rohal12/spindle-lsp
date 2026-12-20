@@ -3,6 +3,7 @@ import { parsePassageHeader } from '../parsing/passage-parser.js';
 import { splitLines } from '../text.js';
 import { createRequire as createSettingsRequire } from 'node:module';
 import { compareSourceUris } from './source-order.js';
+import { resolvePassageTags, type TagAliases } from './compiler-project.js';
 
 export { compareSourceUris };
 
@@ -26,7 +27,7 @@ export class PassageIndex {
    * Parse all passage headers in the given document text and
    * store them, replacing any previous entries for this URI.
    */
-  rebuild(uri: string, text: string): void {
+  rebuild(uri: string, text: string, aliases?: TagAliases): void {
     // Remove old entries for this URI
     this.byUri.delete(uri);
     this.sortedUris = null;
@@ -50,7 +51,7 @@ export class PassageIndex {
         headerEnd: header.headerRange,
         nameRange: header.nameRange,
         uri,
-        tags: header.tags.length > 0 ? header.tags : undefined,
+        tags: header.tags.length > 0 ? resolvePassageTags(header.tags, aliases) : undefined,
         meta: header.meta,
       };
       passages.push(passage);

@@ -130,6 +130,15 @@ it.each(['{bad', '[]', '{"start":null}', '{"start":"Start","start":null}'])('rej
   expect(() => renamed(model, { line: 2, character: 4 }, 'Opening')).toThrow(/Cannot preserve the entry passage/);
 });
 
+it.each(['{bad', '{"start":null}'])('ignores superseded StoryData %s when renaming passages (#471)', data => {
+  const text = `:: StoryData\n${data}\n:: Start\nHello\n:: StoryData\n{"start":"Hall"}\n:: Hall\n[[Start]]\n`;
+  const model = workspace([[uri, text]]);
+  const ordinary = renamed(model, { line: 2, character: 4 }, 'Side Room');
+  expect(ordinary[0].content).toBe(text.replace(':: Start', ':: Side Room').replace('[[Start]]', '[[Side Room]]'));
+  const entry = renamed(model, { line: 6, character: 4 }, 'Lobby');
+  expect(entry[0].content).toBe(text.replace('"Hall"', '"Lobby"').replace(':: Hall', ':: Lobby'));
+});
+
 it('protects StoryContext from source and destination renames, preserving its runtime role (#142)', async () => {
   const text = `${metadata}}\n:: StoryVariables\n$hp = 10\n:: StoryContext\nHP: {$hp}\n:: Start\nHello\n:: Other\n[[StoryContext]]`;
   const model = workspace([[uri, text]]);

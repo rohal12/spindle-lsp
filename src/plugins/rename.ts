@@ -271,27 +271,37 @@ function preserveEntryPassage(
   workspace: WorkspaceModel,
   addEdit: (uri: string, range: Range, text: string) => void,
 ): void {
-  const storyData = workspace.passages.getPassages('StoryData');
-  // Metadata may replace earlier declarations many times in one document.
-  // Index each document once rather than searching it for every declaration.
+  const declarations = workspace.passages.getPassages('StoryData');
+  const effective = declarations.at(-1);
+  if (!effective) {
+    if (oldName !== 'Start') return;
+    const declaration = workspace.passages.getPassage(oldName)!;
+    const doc = workspace.markup.get(declaration.uri)!;
+    const end = doc.passages.at(-1)!.position(doc.passages.at(-1)!.content.length);
+    const eol = /\r\n|[\r\n]/.exec(doc.text)?.[0] ?? '\n';
+    addEdit(declaration.uri, { start: end, end }, `${eol}${eol}:: StoryData${eol}${JSON.stringify({ start: newName })}${eol}`);
+    return;
+  }
+
+  const current = workspace.markup.get(effective.uri)!.passages.find(p => p.passage === effective)!;
+  const entry = renameEntryMetadata(current);
+  if (!entry) {
+    throw new RenameError('Cannot preserve the entry passage: StoryData must contain a valid JSON object.').at(effective.uri, effective.nameRange);
+  }
+  if (entry.start !== oldName) return;
+  if (!entry.validStart) {
+    throw new RenameError('Cannot preserve the entry passage: StoryData.start must be a string.').at(effective.uri, effective.nameRange);
+  }
+
+  // Keep valid fallback declarations in sync if the effective entry moves.
   const byPassage = new Map<Passage, PassageMarkup>();
-  for (const uri of new Set(storyData.map(declaration => declaration.uri))) {
+  for (const uri of new Set(declarations.map(declaration => declaration.uri))) {
     for (const passage of workspace.markup.get(uri)!.passages) byPassage.set(passage.passage, passage);
   }
-  for (const declaration of storyData) {
+  for (const declaration of declarations) {
     const passage = byPassage.get(declaration)!;
-    let data: Record<string, unknown>;
-    try {
-      data = JSON.parse(normalizeStoryData(passage.content));
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
-    } catch {
-      throw new RenameError('Cannot preserve the entry passage: StoryData must contain a valid JSON object.').at(declaration.uri, declaration.nameRange);
-    }
-    const start = readStoryData(passage.content).start || 'Start';
-    if (start !== oldName) continue;
-    if (Object.entries(data).some(([key, value]) => isEntryField(key) && typeof value !== 'string')) {
-      throw new RenameError('Cannot preserve the entry passage: StoryData.start must be a string.').at(declaration.uri, declaration.nameRange);
-    }
+    const metadata = declaration === effective ? entry : renameEntryMetadata(passage);
+    if (!metadata?.validStart || metadata.start !== oldName) continue;
 
     // JSON is already validated. Use the public lexer to locate top-level
     // keys without changing whitespace, escaped keys, or nested metadata.
@@ -316,15 +326,22 @@ function preserveEntryPassage(
     });
     if (!replaced) {
       const index = passage.content.indexOf('{') + 1;
-      addEdit(declaration.uri, passage.range(index, index), `"start":${JSON.stringify(newName)}${Object.keys(data).length ? ',' : ''}`);
+      addEdit(declaration.uri, passage.range(index, index), `"start":${JSON.stringify(newName)}${Object.keys(metadata.data).length ? ',' : ''}`);
     }
   }
-  if (storyData.length === 0 && oldName === 'Start') {
-    const declaration = workspace.passages.getPassage(oldName)!;
-    const doc = workspace.markup.get(declaration.uri)!;
-    const end = doc.passages.at(-1)!.position(doc.passages.at(-1)!.content.length);
-    const eol = /\r\n|[\r\n]/.exec(doc.text)?.[0] ?? '\n';
-    addEdit(declaration.uri, { start: end, end }, `${eol}${eol}:: StoryData${eol}${JSON.stringify({ start: newName })}${eol}`);
+}
+
+function renameEntryMetadata(passage: PassageMarkup) {
+  try {
+    const data: Record<string, unknown> = JSON.parse(normalizeStoryData(passage.content));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+    return {
+      data,
+      start: readStoryData(passage.content).start || 'Start',
+      validStart: !Object.entries(data).some(([key, value]) => isEntryField(key) && typeof value !== 'string'),
+    };
+  } catch {
+    return undefined;
   }
 }
 

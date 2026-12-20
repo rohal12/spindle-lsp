@@ -352,7 +352,10 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
   const markup = owner && sources.get(owner);
   if (markup) {
     const diagnostics = found.get(markup.doc) ?? [];
-    diagnostics.push(...startPassageDiagnostics(story).map(d =>
+    const compiled = entry && workspace.tagAliases
+      ? { ...story, passages: story.passages.map(p => p.name === entry.name ? { ...p, tags: entry.tags ?? [] } : p) }
+      : story;
+    diagnostics.push(...startPassageDiagnostics(compiled).map(d =>
       makeDiag(markup.passage.nameRange, DiagnosticCode.MissingEntryPassage, d.message)));
     found.set(markup.doc, diagnostics);
   }

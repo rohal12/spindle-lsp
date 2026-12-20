@@ -1183,6 +1183,66 @@ describe('Integration: LSP server over stdio', () => {
     await session.waitForDiagnostics(uri, hasCode('SP001'), beforeDowngrade);
   });
 
+  it('tracks hoisted Spindle through sibling manifests with BOMs (#473, #474)', async () => {
+    const story = ':: StoryVariables\n:: Start\n{print "Hello"}\n';
+    const dir = makeTempWorkspace({ 'package.json': '\uFEFF{"workspaces":["packages/*"]}' });
+    const root = join(dir, 'packages', 'a');
+    const sibling = join(dir, 'packages', 'b');
+    const installed = join(dir, 'node_modules', '@rohal12', 'spindle');
+    for (const folder of [root, sibling, installed]) mkdirSync(folder, { recursive: true });
+    writeFileSync(join(root, 'package.json'), '{}');
+    writeFileSync(join(root, 'story.tw'), story);
+    writeFileSync(join(sibling, 'package.json'), '\uFEFF{"dependencies":{"@rohal12/spindle":"0.59.0"}}');
+    writeFileSync(join(sibling, 'story.tw'), ':: StoryData\n{"format":"SugarCube"}\n');
+    writeFileSync(join(installed, 'package.json'), '\uFEFF{"name":"@rohal12/spindle","version":"0.59.0"}');
+    const session = await startLsp(root, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const uri = uriFor(root, 'story.tw');
+    await session.waitForDiagnostics(uri, hasCode('SP001'));
+    expect(session.watchers).toContainEqual({
+      globPattern: { baseUri: pathToFileURL(dir).href, pattern: 'packages/*/package.json' },
+    });
+    const before = session.publishes.length;
+    writeFileSync(join(sibling, 'package.json'), '{}');
+    await watchedFileChanged(session, uriFor(sibling, 'package.json'), 2);
+    await session.waitForDiagnostics(uri, lacksCode('SP001'), before);
+    expect(await documentSymbolNames(session, uri)).toContain('Start');
+  });
+
+  it('refreshes compiler-selected context and aliases when the config changes (#468, #469)', async () => {
+    const story = '::  Start\n{customHello}\n{unknownMacro}\n';
+    const config = 'twee-ts.config.json';
+    const dir = makeTempWorkspace({
+      [config]: '{"sources":["src"],"tagAliases":{"library":"script"}}',
+      'z-draft.tw': ':: StoryData\n{"format":"SugarCube"}\n',
+    });
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, 'src', 'story.tw'), story);
+    writeFileSync(join(dir, 'src', 'meta.tw'), ':: StoryData\n{"format":"Spindle"}\n');
+    writeFileSync(join(dir, 'src', 'lib.tw'), ':: Code [library]\nStory.defineMacro({name:"customHello"});\n');
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'src/story.tw');
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(diagnostics.some(d => d.message.includes('unknownMacro'))).toBe(true);
+    expect(diagnostics.some(d => d.message.includes('customHello'))).toBe(false);
+    const format = () => session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(await format()).toEqual([expect.objectContaining({ newText: story.replace('::  ', ':: ') })]);
+
+    const before = session.publishes.length;
+    writeFileSync(join(dir, config), '{"sources":["src"]}');
+    await watchedFileChanged(session, uriFor(dir, config), 2);
+    await session.waitForDiagnostics(uri, items => items.some(d => d.message.includes('customHello')), before);
+
+    const after = session.publishes.length;
+    writeFileSync(join(dir, config), '{"sources":["src","z-draft.tw"]}');
+    await watchedFileChanged(session, uriFor(dir, config), 2);
+    await session.waitForDiagnostics(uri, items => items.length === 0, after);
+    expect(await format()).toBeNull();
+  });
+
   it('versions a direct quick fix against the buffer used to compute it (#449)', async () => {
     const oldText = ':: Start\n{prnit "hello"}\n';
     const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': oldText });

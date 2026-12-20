@@ -83,7 +83,7 @@ const VARIABLE_KINDS: Record<VariableUse['sigil'], string> = {
 
 function getVariableHover(passage: PassageMarkup, at: number, workspace: WorkspaceModel): HoverResult | null {
   // A cursor between two adjacent variables (`$a$b`) belongs to the first, as for any token that ends there
-  const use = variableUses(passage).find(candidate => candidate.start <= at && at <= candidate.end);
+  const use = variableUses(passage, workspace).find(candidate => candidate.start <= at && at <= candidate.end);
   if (!use) return null;
 
   const declared = use.sigil === '$' ? workspace.variables.getDeclared()

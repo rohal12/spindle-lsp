@@ -8,6 +8,7 @@ import { findConfigFile } from './config-loader.js';
 import { compareSourcePaths } from './source-order.js';
 import { isRegularFile, readRegularFile } from './regular-files.js';
 import { readFormatContextSource } from './format-context-source.js';
+import { COMPILER_CONFIG_FILENAME } from './compiler-project.js';
 
 /**
  * JavaScript/TypeScript files scanned for `Story.defineMacro({...})` calls.
@@ -84,9 +85,9 @@ export function findMacroSourceFiles(root: string): Promise<string[]> {
 }
 
 /** Discover all story and macro sources under the same project root. */
-export async function findProjectSources(root: string): Promise<string[]> {
+export async function findProjectSources(root: string, compilerPaths?: ReadonlySet<string>): Promise<string[]> {
   const [stories, macros] = await Promise.all([
-    findProjectFiles(root, '**/*.{tw,twee}'),
+    compilerPaths ? [...compilerPaths].filter(isTweeFile) : findProjectFiles(root, '**/*.{tw,twee}'),
     findMacroSourceFiles(root),
   ]);
   return [...stories, ...macros];
@@ -136,7 +137,7 @@ export function commonDirectory(files: string[]): string {
 }
 
 /** Entries (besides a spindle config file) that mark a project's root. */
-const PROJECT_ROOT_MARKERS = ['package.json', '.git'];
+const PROJECT_ROOT_MARKERS = ['package.json', '.git', COMPILER_CONFIG_FILENAME];
 
 /**
  * The root of the project containing `dir`: the nearest directory, from
@@ -160,9 +161,10 @@ export function findProjectRoot(dir: string, fallback = dir): string {
 export async function addProjectSources(
   contents: Map<string, string>,
   root: string,
+  compilerPaths?: ReadonlySet<string>,
 ): Promise<void> {
-  for (const filePath of await findProjectSources(root)) {
-    if (findProjectRoot(dirname(filePath), root) !== root) continue;
+  for (const filePath of await findProjectSources(root, compilerPaths)) {
+    if (!compilerPaths?.has(filePath) && findProjectRoot(dirname(filePath), root) !== root) continue;
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
     if (isTweeFile(filePath)) {

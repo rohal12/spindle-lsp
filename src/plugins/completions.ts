@@ -194,7 +194,7 @@ function getDocumentVariableCompletions(sigil: '_' | '@', cursor: MarkupCursor, 
   const { doc } = cursor.passage;
   const names = new Set<string>();
   for (const passage of doc.passages) {
-    for (const use of variableUses(passage)) if (use.sigil === sigil) names.add(use.name);
+    for (const use of variableUses(passage, workspace)) if (use.sigil === sigil) names.add(use.name);
   }
   for (const definition of widgetSources(doc.passages, doc.context.macros).keys()) {
     for (const param of definition.params) if (param[0] === sigil) names.add(param.slice(1));

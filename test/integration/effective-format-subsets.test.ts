@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { parseTwee, StoryBuilder } from '@rohal12/twee-ts';
+import { compile, loadConfig, parseTwee, StoryBuilder } from '@rohal12/twee-ts';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { checkFormatting, formatFiles } from '../../src/mcp/server.js';
@@ -38,6 +38,96 @@ async function withMcp(run: (client: Client) => Promise<void>, nodeArgs: string[
   }));
   try { await run(client); } finally { await client.close(); }
 }
+
+it('uses compiler-selected Twee context and resolves script aliases without rewriting tags (#468, #469)', async () => {
+  mkdirSync(join(directory, 'src'));
+  const selected = 'src/story.tw';
+  writeFileSync(join(directory, selected), '::  Start\n{customHello}\n{unknownMacro}\n');
+  writeFileSync(join(directory, 'src/meta.tw'), metadata('Spindle'));
+  writeFileSync(join(directory, 'z-draft.tw'), metadata('SugarCube'));
+  writeFileSync(join(directory, 'src/z-excluded.tw'), metadata('SugarCube'));
+  const library = ':: Code [library]\nStory.defineMacro({name:"customHello",render(){return "hello";}});\n';
+  writeFileSync(join(directory, 'src/library.tw'), library);
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({
+    sources: ['src'], exclude: ['**/z-excluded.tw'], tagAliases: { library: 'script' },
+  }));
+  const config = loadConfig(directory)!;
+  const compiled = await compile({ ...config, sources: config.sources!, outputMode: 'twee3' });
+  expect(compiled.story.twine2.format).toBe('Spindle');
+  expect(compiled.story.passages.find(p => p.name === 'Code')?.tags).toEqual(['library', 'script']);
+
+  const cliResult = cli('check', '--format=json', selected);
+  expect(cliResult.stdout).toContain('Unknown macro {unknownMacro}.');
+  expect(cliResult.stdout).not.toContain('Unknown macro {customHello}.');
+  expect(await checkFormatting(selected, directory)).toEqual({
+    needsFormatting: [selected], alreadyFormatted: [],
+  });
+  expect(await checkFormatting('src/library.tw', directory)).toMatchObject({ needsFormatting: ['src/library.tw'] });
+  await formatFiles('src/library.tw', directory);
+  const formatted = readFileSync(join(directory, 'src/library.tw'), 'utf8');
+  expect(formatted).toContain(':: Code [library]');
+  expect(formatted).toMatch(/name: ["']customHello["']/);
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: selected } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result.content)).toContain('Unknown macro {unknownMacro}.');
+    expect(JSON.stringify(result.content)).not.toContain('Unknown macro {customHello}.');
+  });
+});
+
+it('includes effects from an explicitly selected JavaScript alias (#470)', () => {
+  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n$items = []\n:: Start\n{print $items.summary}\n');
+  writeFileSync(join(directory, 'macro.txt'), 'Array.prototype.summary = "Custom summary";\n');
+  symlinkSync('macro.txt', join(directory, 'macro.js'));
+  const check = (...paths: string[]) => cli('check', '--format=json', 'story.tw', ...paths);
+  expect(check().stdout).toContain('SP206');
+  const withScript = check('macro.js');
+  expect(withScript.status, withScript.stderr).toBe(0);
+  expect(withScript.stdout).not.toContain('SP206');
+});
+
+it.each(['cli', 'mcp'])('keeps the original story after a partial write through %s (#467)', async entrypoint => {
+  const path = join(directory, 'story.tw');
+  const original = '::   Start\nOriginal body.\n';
+  writeFileSync(path, original);
+  const preload = join(directory, 'partial-write.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const open = fs.openSync;
+    const target = ${JSON.stringify(path)};
+    let output;
+    fs.openSync = (path, flags, ...args) => {
+      const fd = open(path, flags, ...args);
+      if (typeof path === 'string' && path.startsWith(${JSON.stringify(directory)}) &&
+        (flags === 'wx' || (path === target && (flags & fs.constants.O_RDWR)))) output = fd;
+      return fd;
+    };
+    const write = fs.writeSync;
+    let partial = false;
+    fs.writeSync = (fd, buffer, ...args) => {
+      if (fd !== output) return write(fd, buffer, ...args);
+      if (partial) throw new Error('ENOSPC after partial write');
+      partial = true;
+      return write(fd, buffer, args[0], 7, args[2]);
+    };
+    syncBuiltinESMExports();
+  `);
+  if (entrypoint === 'cli') {
+    const result = spawnSync(process.execPath, ['--import', preload, dist.executable, 'format', 'story.tw'],
+      { cwd: directory, encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain('ENOSPC after partial write');
+  } else {
+    await withMcp(async client => {
+      const result = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('ENOSPC after partial write');
+    }, ['--import', preload]);
+  }
+  expect(readFileSync(path, 'utf8')).toBe(original);
+  expect(readdirSync(directory).sort()).toEqual(['package.json', 'partial-write.mjs', 'story.tw']);
+});
 
 it('checks the target project for an explicit Twee alias (#426)', async () => {
   mkdirSync(join(directory, 'target'));

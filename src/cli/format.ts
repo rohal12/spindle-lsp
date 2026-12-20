@@ -6,7 +6,6 @@ import { resolveInputTargets, readFileContents, relativeTo } from '../core/works
 import { buildProjectFormatContext, formatDocument } from '../plugins/format.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
-import type { FormatOptions as FormatDocOptions } from '../plugins/format.js';
 import { escapeTerminalText } from './terminal-text.js';
 import { positiveLineLength } from './arguments.js';
 
@@ -65,7 +64,7 @@ async function formatBatch(args: string[]): Promise<number> {
   }
 
   const contents = new Map([...texts].map(([path, text]) => [pathToFileURL(path).href, text]));
-  const { format: storyFormat, target, isBlock } = await buildProjectFormatContext(uniqueFiles, contents, cwd);
+  const { format: storyFormat, target, isBlock, tagAliases } = await buildProjectFormatContext(uniqueFiles, contents, cwd);
   // The project's effective StoryData authorizes formatting, even for a subset.
   if (!storyFormat.isSpindle) {
     console.error(escapeTerminalText(skippedFormatNote(storyFormat)));
@@ -76,10 +75,7 @@ async function formatBatch(args: string[]): Promise<number> {
   // project's is older than the one this formatter follows
   if (!target.supported) console.error(escapeTerminalText(`Warning: ${unsupportedVersionMessage(target)}`));
 
-  const formatOpts: FormatDocOptions = { isBlock };
-  if (options.maxLineLength !== null) {
-    formatOpts.maxLineLength = options.maxLineLength;
-  }
+  const formatOpts = { isBlock, tagAliases, maxLineLength: options.maxLineLength ?? undefined };
 
   const unformatted: string[] = [];
   let failed = false;

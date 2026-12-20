@@ -23,7 +23,8 @@ import { allPlugins } from '../plugins/index.js';
 import type { SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
-import { unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
+import { COMPILER_CONFIG_FILENAME, compilerSourcePaths, readCompilerConfig } from '../core/workspace/compiler-project.js';
+import { spindleWorkspaceManifests, unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
 import {
   MACRO_SOURCE_GLOB,
   canDiscoverProjectPath,
@@ -37,7 +38,7 @@ import {
 
 const SOURCE_WATCH_PATTERNS = [
   '**/*.tw', '**/*.twee', MACRO_SOURCE_GLOB,
-  '**/spindle.config.*', '**/*twee-config.*', '**/{package.json,.git}',
+  '**/spindle.config.*', '**/*twee-config.*', `**/{package.json,.git,${COMPILER_CONFIG_FILENAME}}`,
 ];
 const SPINDLE_MANIFEST = 'node_modules/@rohal12/spindle/package.json';
 const EDIT_REQUESTS = new Set([
@@ -119,6 +120,9 @@ export function startServer(args: string[]): void {
   let otherRoots: string[] = [];
   let watchRelativePaths = false;
   let projectWatcher: Promise<Disposable | undefined> | undefined;
+  let manifestWatcher: Promise<Disposable | undefined> | undefined;
+  let workspaceManifests: ReturnType<typeof spindleWorkspaceManifests> = [];
+  let compilerPaths: ReadonlySet<string> | undefined;
   let startupWarning: string | undefined;
   let scanRevision = 0;
   let rescanPending = false;
@@ -254,6 +258,24 @@ export function startServer(args: string[]): void {
     void Promise.all([projectWatcher, previous]).then(([, registration]) => registration?.dispose());
   }
 
+  function watchWorkspaceManifests(): void {
+    workspaceManifests = realWorkspaceRoot ? spindleWorkspaceManifests(realWorkspaceRoot) : [];
+    if (!watchRelativePaths) return;
+    const previous = manifestWatcher;
+    const watchers = workspaceManifests.flatMap(({ dir, patterns }) => patterns.map(pattern => ({
+      globPattern: { baseUri: fsPathToUri(dir), pattern },
+    })));
+    manifestWatcher = watchers.length > 0 ? registerWatchers(watchers) : undefined;
+    void Promise.all([manifestWatcher, previous]).then(([, registration]) => registration?.dispose());
+  }
+
+  async function scanProject(root: string | undefined) {
+    const config = root ? readCompilerConfig(root) : null;
+    const compilerPaths = await compilerSourcePaths(config);
+    const paths = root ? await findProjectSources(root, compilerPaths) : [];
+    return { paths, compilerPaths, aliases: config?.tagAliases };
+  }
+
   connection.onInitialized(() => {
     if (startupWarning) {
       void connection.sendNotification(ShowMessageNotification.type, {
@@ -265,12 +287,13 @@ export function startServer(args: string[]): void {
       for (let dir = realWorkspaceRoot; dirname(dir) !== dir;) {
         dir = dirname(dir);
         watchers.push({
-          globPattern: { baseUri: fsPathToUri(dir), pattern: `{package.json,.git,{spindle.config,t3lt.twee-config}.{yaml,yml,json},${SPINDLE_MANIFEST}}` },
+          globPattern: { baseUri: fsPathToUri(dir), pattern: `{package.json,.git,{spindle.config,t3lt.twee-config}.{yaml,yml,json},${COMPILER_CONFIG_FILENAME},${SPINDLE_MANIFEST}}` },
         });
       }
     }
     void registerWatchers(watchers);
     watchProjectRoot();
+    watchWorkspaceManifests();
 
     // Initial workspace scan — deferred so it doesn't block request processing
     if (workspace) {
@@ -278,12 +301,16 @@ export function startServer(args: string[]): void {
         try {
           const fileContents = new Map<string, string>();
           let root: string | undefined;
-          let paths: string[];
+          let revision: number;
+          let scan: Awaited<ReturnType<typeof scanProject>>;
           do {
+            revision = scanRevision;
             root = realProjectRoot;
-            paths = root ? await findProjectSources(root) : [];
-          } while (root !== realProjectRoot);
-          for (const path of paths) {
+            scan = await scanProject(root);
+          } while (revision !== scanRevision);
+          compilerPaths = scan.compilerPaths;
+          workspace.setCompilerProject(scan.aliases, compilerPaths);
+          for (const path of scan.paths) {
             const uri = fsPathToUri(path);
             if (editorUris.has(uri) || !canDiscoverWorkspaceFile(path)) continue;
             const text = readDiskSource(uri, path);
@@ -351,6 +378,7 @@ export function startServer(args: string[]): void {
   function belongsToModel(fsPath: string): boolean {
     if (!isAbsolute(fsPath)) return true;
     if (isInOtherWorkspace(fsPath, workspaceRoot)) return false;
+    if (compilerPaths?.has(fsPath)) return true;
     if (!workspaceRoot || !projectRoot || !realProjectRoot) return true;
 
     const directory = dirname(fsPath);
@@ -365,6 +393,9 @@ export function startServer(args: string[]): void {
 
   /** Match automatic discovery when an editor buffer no longer owns a source. */
   function canDiscoverWorkspaceFile(fsPath: string): boolean {
+    if (compilerPaths && isTweeFile(fsPath)) {
+      return compilerPaths.has(fsPath) && isRegularFile(fsPath) && belongsToModel(fsPath);
+    }
     return (isTweeFile(fsPath) || isMacroSource(fsPath))
       && (!realProjectRoot || isWithin(fsPath, realProjectRoot))
       && !isExcludedProjectFile(fsPath, realProjectRoot)
@@ -473,28 +504,30 @@ export function startServer(args: string[]): void {
     const previousRoot = realProjectRoot;
     updateProjectRoots(root);
     if (realProjectRoot !== previousRoot) watchProjectRoot();
-    for (const uri of workspace.documents.getUris()) {
-      const identity = documentIdentities.get(uri);
-      if (identity ? belongsToModel(uriToFsPath(uri)) : canDiscoverWorkspaceFile(uriToFsPath(uri))) continue;
-      if (identity) editorUris.delete(identity);
-      workspace.documents.close(uri);
-    }
-    for (const uri of unreadableStories) {
-      if (!canDiscoverWorkspaceFile(uriToFsPath(uri))) unreadableStories.delete(uri);
-    }
-    for (const doc of documents.values()) {
-      const identity = documentIdentities.get(doc.uri)!;
-      if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
-    }
-    if (!workspace.initialized || !realProjectRoot) return;
     const revision = ++scanRevision;
+    if (!workspace.initialized) return;
     rescanPending = true;
-    void findProjectSources(realProjectRoot).then(paths => {
+    void scanProject(realProjectRoot).then(scan => {
       if (revision !== scanRevision) return;
-      for (const path of paths) {
+      compilerPaths = scan.compilerPaths;
+      for (const uri of workspace.documents.getUris()) {
+        const identity = documentIdentities.get(uri);
+        if (identity ? belongsToModel(uriToFsPath(uri)) : canDiscoverWorkspaceFile(uriToFsPath(uri))) continue;
+        if (identity) editorUris.delete(identity);
+        workspace.documents.close(uri);
+      }
+      for (const uri of unreadableStories) {
+        if (!canDiscoverWorkspaceFile(uriToFsPath(uri))) unreadableStories.delete(uri);
+      }
+      for (const doc of documents.values()) {
+        const identity = documentIdentities.get(doc.uri)!;
+        if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
+      }
+      for (const path of scan.paths) {
         const uri = fsPathToUri(path);
         if (!editorUris.has(uri) && !workspace.documents.has(uri)) refreshDiskDocument(uri, path);
       }
+      workspace.setCompilerProject(scan.aliases, compilerPaths);
       rescanFailed = false;
     }).catch(error => {
       if (revision !== scanRevision) return;
@@ -511,6 +544,7 @@ export function startServer(args: string[]): void {
     let configChanged = false;
     let rootsChanged = false;
     let versionChanged = false;
+    let manifestPatternsChanged = false;
     for (const change of changes) {
       let fsPath = uriToFsPath(change.uri);
       if (!isAbsolute(fsPath)) continue;
@@ -521,22 +555,28 @@ export function startServer(args: string[]): void {
       }
       const configFile = isConfigFileUri(change.uri);
       const name = basename(fsPath);
-      if (configFile || name === 'package.json' || name === '.git') {
+      const compilerConfigFile = name === COMPILER_CONFIG_FILENAME;
+      if (configFile || compilerConfigFile || name === 'package.json' || name === '.git') {
         if (!realWorkspaceRoot || !realProjectRoot) continue;
         const ancestor = isWithin(realWorkspaceRoot, dirname(fsPath));
         if (ancestor && configFile) configChanged = true;
         const nested = isWithin(fsPath, realProjectRoot) && !isExcludedProjectFile(dirname(fsPath), realProjectRoot);
+        if (compilerConfigFile && dirname(fsPath) === realProjectRoot) rootsChanged = true;
         if (name === 'package.json') {
           // Ignore unrelated dependencies, but include Spindle installations
           // along the lookup path (including a hoisted installation).
           const installation = resolve(fsPath, '../../../..');
+          manifestPatternsChanged ||= ancestor;
           versionChanged ||= ancestor || nested
+            || workspaceManifests.some(source => source.matches(fsPath))
             || (resolve(installation, SPINDLE_MANIFEST) === fsPath
               && isWithin(realWorkspaceRoot, installation));
         }
         if (change.type !== FileChangeType.Changed && (ancestor || nested)) rootsChanged = true;
         continue;
       }
+
+      if (compilerPaths && isTweeFile(fsPath) && change.type !== FileChangeType.Changed) rootsChanged = true;
 
       // The editor owns open documents: ignore disk changes/deletions until
       // didClose, which re-reads the file from disk (or removes it).
@@ -547,7 +587,9 @@ export function startServer(args: string[]): void {
     }
 
     if (rootsChanged && workspaceRoot) refreshProjectMembership(workspaceRoot);
-    if ((configChanged && reloadProjectConfig()) || versionChanged) workspace.refresh();
+    if (manifestPatternsChanged) watchWorkspaceManifests();
+    const macrosChanged = configChanged && reloadProjectConfig();
+    if (macrosChanged || versionChanged) workspace.refresh();
   });
 
   // --- Lifecycle ---

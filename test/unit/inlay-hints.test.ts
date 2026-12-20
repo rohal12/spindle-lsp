@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { computeInlayHints } from '../../src/plugins/inlay-hints.js';
+import { getHoverInfo } from '../../src/plugins/hover.js';
+import { computeSemanticTokensAbsolute } from '../../src/plugins/semantic-tokens.js';
 
 function createWorkspace(...files: Array<{ name: string; content: string }>): WorkspaceModel {
   const ws = new WorkspaceModel();
@@ -13,6 +15,25 @@ function createWorkspace(...files: Array<{ name: string; content: string }>): Wo
 }
 
 describe('computeInlayHints', () => {
+  it.each(['Twine.private', 'script', 'stylesheet'])('omits variable and transient declaration features for [%s] (#472)', tag => {
+    const uri = 'file:///test.tw';
+    const ws = createWorkspace({
+      name: 'test.tw',
+      content: `:: StoryVariables [${tag}]\n$items = []\n:: StoryTransients [${tag}]\n%items = []\n`,
+    });
+    try {
+      expect(computeInlayHints(uri, {
+        start: { line: 0, character: 0 }, end: { line: 4, character: 0 },
+      }, ws)).toEqual([]);
+      for (const line of [1, 3]) {
+        expect(getHoverInfo(uri, { line, character: 2 }, ws)).toBeNull();
+        expect(computeSemanticTokensAbsolute(uri, ws).some(token => token.line === line)).toBe(false);
+      }
+    } finally {
+      ws.dispose();
+    }
+  });
+
   it('provides parameter name hints for widget invocations', () => {
     const ws = createWorkspace(
       {

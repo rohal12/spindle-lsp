@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { globSync } from 'glob';
+import { Minimatch } from 'minimatch';
+import { parseJsonConfig } from './config-loader.js';
 import { readRegularFile } from './regular-files.js';
 
 /**
@@ -102,13 +104,17 @@ function workspaceGlobs(pkg: PackageJson | undefined): string[] {
 }
 
 /** Whether a workspace member of the project in `dir` (package.json `pkg`) declares Spindle. */
-function aWorkspaceMemberDeclaresSpindle(dir: string, pkg: PackageJson | undefined): boolean {
-  const manifest = (glob: string) => `${glob.replace(/\/+$/, '')}/package.json`;
+function workspaceManifestPatterns(pkg: PackageJson | undefined): { members: string[]; ignore: string[] } {
+  const manifest = (glob: string) => `${glob.replace(/^(?:\.\/)+|\/+$/g, '')}/package.json`;
   const globs = workspaceGlobs(pkg);
   const members = globs.filter(g => !g.startsWith('!')).map(manifest);
-  if (members.length === 0) return false;
   const excluded = globs.filter(g => g.startsWith('!')).map(g => manifest(g.slice(1)));
-  const ignore = ['**/node_modules/**', ...excluded];
+  return { members, ignore: ['**/node_modules/**', ...excluded] };
+}
+
+function aWorkspaceMemberDeclaresSpindle(dir: string, pkg: PackageJson | undefined): boolean {
+  const { members, ignore } = workspaceManifestPatterns(pkg);
+  if (members.length === 0) return false;
   try {
     return globSync(members, { cwd: dir, ignore })
       .some(file => declaresSpindle(readPackageJson(join(dir, file))));
@@ -117,6 +123,28 @@ function aWorkspaceMemberDeclaresSpindle(dir: string, pkg: PackageJson | undefin
     // Invalid patterns must not prevent the language server from starting.
     return false;
   }
+}
+
+/** Workspace member manifests that can supply evidence of a hoisted Spindle installation. */
+export function spindleWorkspaceManifests(startDir: string) {
+  return [...ancestorDirectories(startDir)].flatMap(dir => {
+    const { members, ignore } = workspaceManifestPatterns(readPackageJson(join(dir, 'package.json')));
+    if (members.length === 0) return [];
+    try {
+      const included = members.map(pattern => new Minimatch(pattern));
+      const excluded = ignore.map(pattern => new Minimatch(pattern, { dot: true }));
+      return [{
+        dir,
+        patterns: members,
+        matches(file: string) {
+          const path = relative(dir, file).split(sep).join('/');
+          return included.some(pattern => pattern.match(path)) && !excluded.some(pattern => pattern.match(path));
+        },
+      }];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /**
@@ -142,12 +170,18 @@ function findUp(
   startDir: string,
   visit: (dir: string) => { version: string | undefined } | undefined,
 ): string | undefined {
-  let dir = resolve(startDir);
-  for (;;) {
+  for (const dir of ancestorDirectories(startDir)) {
     const found = visit(dir);
     if (found) return found.version;
+  }
+}
+
+function* ancestorDirectories(startDir: string): Iterable<string> {
+  let dir = resolve(startDir);
+  for (;;) {
+    yield dir;
     const parent = dirname(dir);
-    if (parent === dir) return undefined;
+    if (parent === dir) return;
     dir = parent;
   }
 }
@@ -158,7 +192,7 @@ type PackageJson = { name?: unknown; version?: unknown; workspaces?: unknown } &
 
 function readPackageJson(file: string): PackageJson | undefined {
   try {
-    return JSON.parse(readRegularFile(file)) as PackageJson;
+    return parseJsonConfig(readRegularFile(file)) as PackageJson;
   } catch {
     return undefined;
   }
