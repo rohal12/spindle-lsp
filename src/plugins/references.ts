@@ -205,7 +205,7 @@ export function findWidgetReferences(
   const widget = workspace.widgets.getWidget(widgetName);
 
   // Include declaration
-  if (includeDeclaration && widget) {
+  if (includeDeclaration && widget?.uri) {
     locations.push({ uri: widget.uri, range: widget.range });
   }
 

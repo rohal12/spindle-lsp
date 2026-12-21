@@ -1339,6 +1339,29 @@ describe('Integration: LSP server over stdio', () => {
       textDocument, range: broken[0].range, context: { diagnostics: broken },
     });
     expect(actions.map(action => action.title)).not.toContain("Create passage 'Draft'");
+    expect(await session.conn.sendRequest('textDocument/definition', {
+      textDocument, position: { line: 3, character: story.split('\n')[3].indexOf('Draft') + 1 },
+    })).toBeNull();
+  });
+
+  it('recognizes imported replacement widgets without offering edits or navigation to them (#507)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","base.html"]}',
+      'base.html': '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Library">Books</tw-passagedata>'
+        + '<tw-passagedata pid="2" name="Widgets" tags="widget">{widget "badge" @label}{@label}{/widget}</tw-passagedata></tw-storydata>',
+      'story.tw': ':: StoryVariables\n\n:: Start\n{badge "new"} {badge}\n:: Widgets [widget]\n{widget "badge"}old{/widget}\n',
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const textDocument = { uri };
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP301'));
+    expect(diagnostics.filter(d => d.code === 'SP100' || d.code === 'SP301')).toEqual([
+      expect.objectContaining({ code: 'SP301', message: expect.stringContaining('expects 1 argument(s), got 0') }),
+    ]);
+    const atWidget = { textDocument, position: { line: 3, character: 2 } };
+    expect(await session.conn.sendRequest('textDocument/definition', atWidget)).toBeNull();
+    expect(await session.conn.sendRequest('textDocument/prepareRename', atWidget)).toBeNull();
   });
 
   it('keeps imported variable declarations read-only (#507)', async () => {

@@ -56,7 +56,7 @@ function getPassageRefDefinition(
   const doc = workspace.markup.get(uri);
   const ref = doc && passageRefAt(doc, position);
   if (!ref) return null;
-  const passage = workspace.passages.getEffectivePassage(ref.name);
+  const passage = workspace.getEffectiveAuthoredPassage(ref.name);
   if (!passage) return null;
   return {
     uri: passage.uri,
@@ -74,7 +74,7 @@ function getWidgetDefinition(
   if (!head?.invocation) return null;
   if (workspace.getEffectiveMacro(head.name)) return null;
   const widget = workspace.widgets.getWidget(head.name);
-  return widget ? { uri: widget.uri, range: widget.range } : null;
+  return widget?.uri ? { uri: widget.uri, range: widget.range } : null;
 }
 
 // ---------------------------------------------------------------------------

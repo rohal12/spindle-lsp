@@ -292,6 +292,11 @@ export class WorkspaceModel extends EventEmitter {
     return passage && !('uri' in passage) ? passage : undefined;
   }
 
+  getEffectiveAuthoredPassage(name: string): Passage | undefined {
+    const passage = this.effectiveStory().passages.get(name);
+    return passage && 'uri' in passage ? passage : undefined;
+  }
+
   hasPassageName(name: string): boolean {
     return this.passages.getPassage(name) !== undefined || this.getEffectiveImportedPassage(name) !== undefined
       || (this.compilerProject?.compilerOwnedNames?.has(name) ?? false);
@@ -514,17 +519,22 @@ export class WorkspaceModel extends EventEmitter {
     for (const uri of this.documents.getUris()) {
       if (this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] }, true);
     }
-    this.variables.setStoryPassages(this.effectiveStory().ordered.flatMap(passage => {
+    this.variables.setStoryPassages(this.getEffectiveStoryMarkup(effectPassages));
+  }
+
+  /** Include imported bodies in compiler order, with coordinates only for authored passages. */
+  getEffectiveStoryMarkup(authored: ReadonlyMap<Passage, PassageMarkup>): PassageMarkup[] {
+    return this.effectiveStory().ordered.flatMap(passage => {
       if ('scriptUri' in passage) return [];
-      return ('uri' in passage ? effectPassages.get(passage) : this.markup.readImported(passage)) ?? [];
-    }));
+      return ('uri' in passage ? authored.get(passage) : this.markup.readImported(passage)) ?? [];
+    });
   }
 
   /** The editable runtime declaration for this scope. */
   getVariableDeclarationPassage(name: string): Passage | undefined {
     if (name !== 'StoryVariables' && name !== 'StoryTransients') return undefined;
-    const passage = this.effectiveStory().passages.get(name);
-    return passage && 'uri' in passage && isRuntimePassage(passage) ? passage : undefined;
+    const passage = this.getEffectiveAuthoredPassage(name);
+    return passage && isRuntimePassage(passage) ? passage : undefined;
   }
 
   getVariableDefaults(name: 'StoryVariables' | 'StoryTransients'): PassageMarkup | undefined {
@@ -549,11 +559,12 @@ export class WorkspaceModel extends EventEmitter {
   private rescanWidgets(): void {
     const markups = new Map<Passage, PassageMarkup>();
     for (const doc of this.readDocuments()) for (const passage of doc.passages) markups.set(passage.passage, passage);
-    const effective = new Set(this.getEffectiveAuthoredPassages());
+    const effective = this.getEffectiveStoryMarkup(markups);
+    const selected = new Set(effective);
     this.widgets.scan(
-      [...effective].flatMap((passage) => markups.get(passage) ?? []),
+      effective,
       this.macros.toolingMacros(),
-      [...markups].filter(([passage]) => !effective.has(passage)).map(([, markup]) => markup),
+      [...markups.values()].filter(markup => !selected.has(markup)),
     );
 
     // Discard the discovery context (which can contain definitions from the

@@ -269,7 +269,7 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     else markup.set(passage, [diagnostic]);
   }
 
-  const sources = widgetSources(passages, macros);
+  const sources = widgetSources(workspace.getEffectiveStoryMarkup(markups), macros);
   const widgetList = [...sources].map(([definition, passage]) => ({ definition, passage }));
   const widgetNamesByPassage = new Map<Passage, string[]>();
   for (const { definition, passage } of widgetList) {

@@ -528,7 +528,7 @@ function resolveSymbolAtCursor(
   const head = doc && macroHeadAt(doc, position);
   if (head?.invocation) {
     const widget = workspace.widgets.getWidget(head.name);
-    if (!workspace.getEffectiveMacro(head.name) && widget && (!head.closing || workspace.isContainer(head.name))) {
+    if (!workspace.getEffectiveMacro(head.name) && widget?.uri && (!head.closing || workspace.isContainer(head.name))) {
       return { kind: 'widget', name: head.name, range: head.range };
     }
   }

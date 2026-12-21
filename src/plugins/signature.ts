@@ -201,7 +201,7 @@ export function getSignatureHelp(
     return {
       signatures: [{
         label: `{${macroName} ${paramLabels.join(', ')}}`,
-        documentation: `Widget defined in: ${widget.uri}`,
+        documentation: widget.uri ? `Widget defined in: ${widget.uri}` : 'Widget defined in imported HTML',
         parameters: paramLabels.map(p => ({ label: p })),
       }],
       activeSignature: 0,

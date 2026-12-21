@@ -102,7 +102,7 @@ function buildWidgetHover(widget: import('../core/types.js').WidgetDef, range: R
     ? widget.params.join(', ')
     : 'no parameters';
   return {
-    contents: `**Widget** \`${widget.name}\`\n\nParameters: ${sig}\n\nDefined in: \`${widget.uri}\``,
+    contents: `**Widget** \`${widget.name}\`\n\nParameters: ${sig}\n\n${widget.uri ? `Defined in: \`${widget.uri}\`` : 'Defined in imported HTML'}`,
     range,
   };
 }
