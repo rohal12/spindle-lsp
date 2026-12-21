@@ -1,5 +1,6 @@
 import type { Passage } from '../types.js';
-import { DocumentMarkup, type MarkupContext } from './passage-markup.js';
+import type { ImportedPassage } from '../workspace/story-sources.js';
+import { DocumentMarkup, PassageMarkup, type MarkupContext } from './passage-markup.js';
 
 /** What the index reads from the workspace. */
 export interface MarkupSources {
@@ -16,6 +17,7 @@ export interface MarkupSources {
  */
 export class MarkupIndex {
   private readonly cache = new Map<string, { markup: DocumentMarkup; headers: readonly Passage[] }>();
+  private imported = new WeakMap<ImportedPassage, PassageMarkup>();
   private context: MarkupContext | undefined;
   private revision = 0;
 
@@ -44,10 +46,24 @@ export class MarkupIndex {
     return fresh;
   }
 
+  /** Imported bodies have compiler text and no editable source coordinates. */
+  readImported(passage: ImportedPassage): PassageMarkup {
+    const kept = this.imported.get(passage);
+    if (kept) return kept;
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+    const doc = new DocumentMarkup('', passage.text, [], this.context ??= this.sources.context());
+    const { name, tags, runtimeOmitted } = passage;
+    const markup = new PassageMarkup(doc, { name, tags, runtimeOmitted, uri: doc.uri, range, headerEnd: range, nameRange: range },
+      0, passage.text.length);
+    this.imported.set(passage, markup);
+    return markup;
+  }
+
   /** The macros or widgets changed: every document's markup is read again on demand. */
   invalidate(): void {
     this.revision++;
     this.cache.clear();
+    this.imported = new WeakMap();
     this.context = undefined;
   }
 }

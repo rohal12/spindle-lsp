@@ -81,8 +81,11 @@ export function computeRename(
       if (newName === symbol.name) return new Map();
       // A name another passage already holds would merge the two passages
       // (duplicate headers, every link ambiguous): reject before any edit.
-      if (workspace.passages.getPassage(newName)) {
+      if (workspace.hasPassageName(newName)) {
         throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: a passage with that name already exists.`).at(uri, symbol.range);
+      }
+      if (workspace.getEffectiveImportedPassage(symbol.name)) {
+        throw new RenameError('The effective passage is in a compiler-selected HTML source. Update its name in the source project.').at(uri, symbol.range);
       }
       for (const { uri: documentUri, head } of workspaceMacroHeads(workspace)) {
         if (!head.closing && head.invocation && workspace.getEffectiveMacro(head.name) && workspace.macros.hasUnsafeConfiguredPassages(head.name)) {
@@ -274,6 +277,13 @@ function preserveEntryPassage(
   if (workspace.compilerStart) {
     if (oldName === workspace.compilerStart) {
       throw new RenameError('Cannot rename the configured starting passage. Update startPassage in twee-ts.config.json along with the passage name.');
+    }
+    return;
+  }
+  const imported = workspace.getEffectiveImportedStoryData();
+  if (imported !== undefined) {
+    if (oldName === (readStoryData(imported).start || 'Start')) {
+      throw new RenameError('Cannot rename the starting passage selected by imported StoryData. Set startPassage in twee-ts.config.json along with the passage name, or update the imported story’s entry metadata.');
     }
     return;
   }
@@ -504,6 +514,8 @@ function resolveSymbolAtCursor(
   // --- $variable / %transient ---
   const variable = variableAt(uri, position, workspace);
   if (variable) {
+    const declarations = variable.sigil === '%' ? workspace.variables.getDeclaredTransient() : workspace.variables.getDeclared();
+    if (declarations.has(variable.name) && !declarations.get(variable.name)?.declarationUri) return null;
     return { kind: 'variable', name: variable.name, sigil: variable.sigil, range: variable.range };
   }
 
@@ -516,7 +528,7 @@ function resolveSymbolAtCursor(
   const head = doc && macroHeadAt(doc, position);
   if (head?.invocation) {
     const widget = workspace.widgets.getWidget(head.name);
-    if (!workspace.getEffectiveMacro(head.name) && widget && (!head.closing || workspace.isContainer(head.name))) {
+    if (!workspace.getEffectiveMacro(head.name) && widget?.uri && (!head.closing || workspace.isContainer(head.name))) {
       return { kind: 'widget', name: head.name, range: head.range };
     }
   }

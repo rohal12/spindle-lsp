@@ -41,6 +41,7 @@ export function searchWorkspaceSymbols(query: string, workspace: WorkspaceModel)
 
   // Widgets
   for (const widget of workspace.widgets.getAllWidgets()) {
+    if (!widget.uri) continue;
     if (lowerQuery && !widget.name.toLowerCase().includes(lowerQuery)) continue;
     results.push({
       name: widget.name,

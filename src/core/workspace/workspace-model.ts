@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { discoverMacros } from '@rohal12/spindle/tooling';
 import type { DiscoveredMacro } from '@rohal12/spindle/tooling';
+import type { FileCacheEntry } from '@rohal12/twee-ts';
 import { DocumentStore } from './document-store.js';
 import { compareSourceUris, PassageIndex } from './passage-index.js';
 import { MacroRegistry } from './macro-registry.js';
@@ -24,6 +25,7 @@ import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
 import { resolvePassageTags, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
+import { effectiveStorySources, type ImportedPassage, type StoryPassage, type StorySource } from './story-sources.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
 export interface WorkspaceModelConfig {
@@ -112,6 +114,8 @@ export class WorkspaceModel extends EventEmitter {
   private compilerSources?: ReadonlyMap<string, 'story' | 'script'>;
   get compilerStart(): string | undefined { return this.compilerProject?.startPassage; }
   get compilerMedia(): NonNullable<CompilerProject['media']> { return this.compilerProject?.media ?? []; }
+  private importedSources = new Map<string, FileCacheEntry['passages']>();
+  private storySources?: { ordered: StorySource[]; passages: Map<string, StoryPassage> };
   private _tagAliases?: TagAliases;
   get tagAliases(): TagAliases | undefined { return this._tagAliases; }
   /** The version installed under the workspace root, read at startup and on refresh(). */
@@ -222,6 +226,8 @@ export class WorkspaceModel extends EventEmitter {
   setCompilerProject(project?: CompilerProject, aliases = project?.tagAliases): void {
     this._tagAliases = aliases;
     this.compilerProject = project;
+    this.storySources = undefined;
+    this.importedSources = new Map([...(project?.htmlSources ?? [])].map(([path, passages]) => [pathToFileURL(path).href, passages]));
     this.compilerSources = project?.sources
       && new Map([...project.sources].map(([path, kind]) => [pathToFileURL(path).href, kind]));
     this.compilerOrder = new Map([...(project?.sourcePaths?.keys() ?? [])]
@@ -277,19 +283,50 @@ export class WorkspaceModel extends EventEmitter {
 
   /** Return imported metadata only when its source follows the live authored StoryData. */
   getEffectiveImportedStoryData(): string | undefined {
-    const imported = this.compilerProject?.importedStoryData;
-    return imported && this.importFollowsAuthored('StoryData', imported.path) ? imported.text : undefined;
+    return this.getEffectiveImportedPassage('StoryData')?.text;
   }
 
-  getEffectiveImportedPassageTags(name: string): string[] | undefined {
-    const imported = this.compilerProject?.importedPassages?.get(name);
-    if (!imported || !this.importFollowsAuthored(name, imported.path)) return undefined;
-    return resolvePassageTags(imported.tags, this.tagAliases);
+  getEffectiveImportedPassage(name: string): ImportedPassage | undefined {
+    if (!this.importedSources.size) return undefined;
+    const passage = this.effectiveStory().passages.get(name);
+    return passage && !('uri' in passage) ? passage : undefined;
   }
 
-  private importFollowsAuthored(name: string, path: string): boolean {
-    const authored = this.passages.getEffectivePassage(name);
-    return !authored || this.compareSources(authored.uri, pathToFileURL(path).href) <= 0;
+  getEffectiveAuthoredPassage(name: string): Passage | undefined {
+    const passage = this.effectiveStory().passages.get(name);
+    return passage && 'uri' in passage ? passage : undefined;
+  }
+
+  hasPassageName(name: string): boolean {
+    return this.passages.getPassage(name) !== undefined || this.getEffectiveImportedPassage(name) !== undefined
+      || (this.compilerProject?.compilerOwnedNames?.has(name) ?? false);
+  }
+
+  getEffectiveAuthoredPassages(): Passage[] {
+    return [...this.effectiveStory().passages.values()].filter(passage => 'uri' in passage);
+  }
+
+  getPassageDestinations() {
+    const passages = this.effectiveStory().passages;
+    return [...passages.values(), ...this.compilerMedia.filter(passage => !passages.has(passage.name))].filter(isRuntimePassage);
+  }
+
+  private effectiveStory() {
+    if (this.storySources) return this.storySources;
+    const uris = new Set([...this.documents.getUris(), ...this.importedSources.keys()]);
+    const inputs = [...uris].sort(this.compareSources).map(uri => {
+      const script = this.isMacroSource(uri)
+        && (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script');
+      return {
+        authored: this.passages.getPassagesInDocument(uri),
+        scriptUri: script ? uri : undefined,
+        imported: this.importedSources.get(uri),
+      };
+    });
+    const ordered = effectiveStorySources(inputs, this.compilerProject?.generatedHtmlCode, this.tagAliases);
+    const passages = new Map(ordered.flatMap(source =>
+      'scriptUri' in source || ('generated' in source && source.generated) ? [] : [[source.name, source] as const]));
+    return this.storySources = { ordered, passages };
   }
 
   /**
@@ -335,6 +372,7 @@ export class WorkspaceModel extends EventEmitter {
 
   /** Remove local indices immediately and schedule cross-document analysis. */
   private handleDocumentClose(uri: string): void {
+    this.storySources = undefined;
     this.passages.remove(uri);
     this._variables.removeDocument(uri);
     this.analysisPending = true;
@@ -352,6 +390,7 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   private rebuildPassages(uri: string): void {
+    this.storySources = undefined;
     const text = this.documents.getText(uri);
     if (text !== undefined && !this.isMacroSource(uri)) {
       this.passages.rebuild(uri, text, this.tagAliases, this.usesTwee2(uri));
@@ -399,35 +438,18 @@ export class WorkspaceModel extends EventEmitter {
    */
   private refreshDiscoveredMacros(): void {
     const found: DiscoveredMacro[] = [];
-    const init: Passage[] = [];
-    const seen = new Set<string>();
-    const effective = new Map(this.passages.getEffectivePassages().map(passage => [passage.name, passage]));
+    const init: StoryPassage[] = [];
     const scriptBodies = new Map<string, Map<Passage, string>>();
 
     // Use a stable source order within each runtime phase.
-    for (const uri of this.documents.getUris().sort(this.compareSources)) {
-      const text = this.documents.getText(uri);
-      if (!text) continue;
-
-      if (this.isMacroSource(uri)) {
-        if (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script') {
-          for (const macro of discoverMacros(text)) found.push(macro);
-        }
+    for (const passage of this.effectiveStory().ordered) {
+      if ('scriptUri' in passage) {
+        for (const macro of discoverMacros(this.documents.getText(passage.scriptUri) ?? '')) found.push(macro);
         continue;
       }
-
-      for (const source of this.passages.getPassagesInDocument(uri)) {
-        // Replacement keeps the first passage's compiler slot, including its
-        // position relative to standalone JavaScript sources.
-        if (seen.has(source.name)) continue;
-        seen.add(source.name);
-        const passage = effective.get(source.name)!;
-        if (passage.tags?.includes('Twine.private')) continue;
-        const isStoryInit = passage.name === 'StoryInit' && isRuntimePassage(passage);
-        const isScript = passage.tags?.includes('script') ?? false;
-        if (!isStoryInit && !isScript) continue;
-
-        if (isScript) {
+      if (passage.tags?.includes('Twine.private')) continue;
+      if (passage.tags?.includes('script')) {
+        if ('uri' in passage) {
           // A replacement can live in another document while retaining this
           // source's slot. Index each document once, by passage identity.
           let bodies = scriptBodies.get(passage.uri);
@@ -436,8 +458,10 @@ export class WorkspaceModel extends EventEmitter {
             scriptBodies.set(passage.uri, bodies);
           }
           for (const macro of discoverMacros(bodies.get(passage) ?? '')) found.push(macro);
-        } else init.push(passage);
-      }
+        } else {
+          for (const macro of discoverMacros(passage.text)) found.push(macro);
+        }
+      } else if (passage.name === 'StoryInit' && isRuntimePassage(passage)) init.push(passage);
     }
 
     // Story JavaScript and widget registration precede StoryInit. Read its
@@ -447,7 +471,7 @@ export class WorkspaceModel extends EventEmitter {
     if (init.length === 0) return;
     this.rescanWidgets();
     for (const passage of init) {
-      const markup = this.markup.get(passage.uri)?.passages.find(p => p.passage === passage);
+      const markup = this.readPassage(passage);
       if (markup) {
         for (const macro of storyInitMacros(markup)) found.push(macro);
       }
@@ -475,23 +499,15 @@ export class WorkspaceModel extends EventEmitter {
     this._target = resolveSpindleTarget(this.installedVersion, version);
 
     // Declarations use the indexed passage body, including compact boundaries.
-    const declarations = (name: string) => {
-      const passage = this.getVariableDeclarationPassage(name);
-      return passage && this.markup.get(passage.uri)?.passages.find(p => p.passage === passage);
-    };
-    const variables = declarations('StoryVariables');
-    if (variables) this.variables.parseStoryVariables(variables.content, variables.passage.headerEnd.end.line + 1, variables.doc.uri);
-    else this.variables.clearStoryVariables();
-    const transients = declarations('StoryTransients');
-    if (transients) this.variables.parseStoryTransients(transients.content, transients.passage.headerEnd.end.line + 1, transients.doc.uri);
-    else this.variables.clearStoryTransients();
+    this.variables.setDeclarations('$', this.getVariableDefaults('StoryVariables'));
+    this.variables.setDeclarations('%', this.getVariableDefaults('StoryTransients'));
 
     // Rescan widgets: the markup pairs its tags with them once they are known
     this.rescanWidgets();
 
     // Rescan variable usages and widget invocations across all story documents
     // (empty documents are scanned too, dropping their previous usages)
-    const effective = new Set(this.passages.getEffectivePassages());
+    const effective = new Set(this.getEffectiveAuthoredPassages());
     const effectPassages = new Map<Passage, PassageMarkup>();
     this.widgets.clearInvocations();
     for (const doc of this.readDocuments()) {
@@ -503,14 +519,32 @@ export class WorkspaceModel extends EventEmitter {
     for (const uri of this.documents.getUris()) {
       if (this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] }, true);
     }
-    this.variables.setStoryPassages([...effective].flatMap(passage => effectPassages.get(passage) ?? []));
+    this.variables.setStoryPassages(this.getEffectiveStoryMarkup(effectPassages));
   }
 
-  /** The effective runtime passage that supplies defaults for the named variable scope. */
+  /** Include imported bodies in compiler order, with coordinates only for authored passages. */
+  getEffectiveStoryMarkup(authored: ReadonlyMap<Passage, PassageMarkup>): PassageMarkup[] {
+    return this.effectiveStory().ordered.flatMap(passage => {
+      if ('scriptUri' in passage) return [];
+      return ('uri' in passage ? authored.get(passage) : this.markup.readImported(passage)) ?? [];
+    });
+  }
+
+  /** The editable runtime declaration for this scope. */
   getVariableDeclarationPassage(name: string): Passage | undefined {
     if (name !== 'StoryVariables' && name !== 'StoryTransients') return undefined;
-    const passage = this.passages.getEffectivePassage(name);
+    const passage = this.getEffectiveAuthoredPassage(name);
     return passage && isRuntimePassage(passage) ? passage : undefined;
+  }
+
+  getVariableDefaults(name: 'StoryVariables' | 'StoryTransients'): PassageMarkup | undefined {
+    const passage = this.effectiveStory().passages.get(name);
+    return passage && isRuntimePassage(passage) ? this.readPassage(passage) : undefined;
+  }
+
+  private readPassage(passage: StoryPassage): PassageMarkup | undefined {
+    return 'uri' in passage ? this.markup.get(passage.uri)?.passages.find(p => p.passage === passage)
+      : this.markup.readImported(passage);
   }
 
   /** The story documents' markup; JavaScript/TypeScript sources hold no passages. */
@@ -525,11 +559,12 @@ export class WorkspaceModel extends EventEmitter {
   private rescanWidgets(): void {
     const markups = new Map<Passage, PassageMarkup>();
     for (const doc of this.readDocuments()) for (const passage of doc.passages) markups.set(passage.passage, passage);
-    const effective = new Set(this.passages.getEffectivePassages());
+    const effective = this.getEffectiveStoryMarkup(markups);
+    const selected = new Set(effective);
     this.widgets.scan(
-      [...effective].flatMap((passage) => markups.get(passage) ?? []),
+      effective,
       this.macros.toolingMacros(),
-      [...markups].filter(([passage]) => !effective.has(passage)).map(([, markup]) => markup),
+      [...markups.values()].filter(markup => !selected.has(markup)),
     );
 
     // Discard the discovery context (which can contain definitions from the

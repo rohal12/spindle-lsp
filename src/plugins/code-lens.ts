@@ -2,7 +2,6 @@ import type { Range, WidgetDef } from '../core/types.js';
 import { splitLines } from '../core/text.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
-import { parsePassageHeader } from '../core/parsing/passage-parser.js';
 import { workspaceMacroHeads } from '../core/markup/macro-heads.js';
 import { documentPassageRefs } from '../core/markup/passage-refs.js';
 
@@ -58,7 +57,7 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     else widgetsByLine.set(line, [widget]);
   }
   const widgetCounts = new Map<string, number>();
-  const effective = new Set(workspace.passages.getEffectivePassages());
+  const effective = new Set(workspace.getEffectiveAuthoredPassages());
   let bracketLinkCount = 0;
   const passageCounts = new Map<string, number>();
   for (const docUri of workspace.documents.getUris()) {
@@ -84,11 +83,12 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     }
   }
 
+  const headers = new Map(workspace.passages.getPassagesInDocument(uri)
+    .map(passage => [passage.headerEnd.start.line, passage]));
   for (let lineNum = 0; lineNum < lines.length; lineNum++) {
-    const line = lines[lineNum];
 
     // --- Passage headers ---
-    const header = parsePassageHeader(line, lineNum);
+    const header = headers.get(lineNum);
     if (header) {
       const passageName = header.name;
       if (passageName === 'StoryData') continue;
@@ -96,7 +96,7 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
       // references only: a name declared twice is two declarations, not references
       const refCount = passageCounts.get(passageName) ?? 0;
 
-      addLens(lineNum, `${refCount} reference${refCount !== 1 ? 's' : ''}`);
+      addLens(lineNum, `${refCount} reference${refCount !== 1 ? 's' : ''}`, header.headerEnd);
       continue;
     }
 

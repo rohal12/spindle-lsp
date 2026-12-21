@@ -1,9 +1,8 @@
 import type { Passage } from '../types.js';
 import { legacyPassageHeader, parseCompilerTwee, parsePassageHeader } from '../parsing/passage-parser.js';
 import { splitLines } from '../text.js';
-import { createRequire as createSettingsRequire } from 'node:module';
 import { compareSourceUris } from './source-order.js';
-import { resolvePassageTags, type TagAliases } from './compiler-project.js';
+import { isEmptyStorySettings, resolvePassageTags, type TagAliases } from './compiler-project.js';
 
 export { compareSourceUris };
 
@@ -72,10 +71,7 @@ export class PassageIndex {
       if (passages[i].name === 'StorySettings') {
         // Let the public compiler decode legacy settings, including obsolete
         // or malformed entries that leave no settings to emit.
-        const { StoryBuilder } = createSettingsRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-        const builder = new StoryBuilder();
-        builder.add({ name: 'StorySettings', tags: [], text: lines.slice(passages[i].headerEnd.end.line + 1, nextStart + 1).join('\n') }, []);
-        passages[i].runtimeOmitted = builder.build().twine1.settings.size === 0;
+        passages[i].runtimeOmitted = isEmptyStorySettings(lines.slice(passages[i].headerEnd.end.line + 1, nextStart + 1).join('\n'));
       }
     }
 

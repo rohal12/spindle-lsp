@@ -6,7 +6,6 @@ import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { encodeStringLiteralBody } from '../core/parsing/js-string-literal.js';
 import { bracketLinkMismatch } from '../core/parsing/link-runtime.js';
-import { isRuntimePassage } from '../core/parsing/passage-parser.js';
 import { markupAt, type MarkupCursor } from './markup-cursor.js';
 import { variableUses } from './markup-symbols.js';
 
@@ -232,13 +231,10 @@ function linkable(name: string): boolean {
 }
 
 function getPassageNameCompletions(workspace: WorkspaceModel): CompletionItem[] {
-  const passages = workspace.passages.getEffectivePassages();
-  const authored = new Set(passages.map(passage => passage.name));
-  const media = workspace.compilerMedia.filter(passage => !authored.has(passage.name));
-  return [...passages, ...media].filter(p => isRuntimePassage(p) && !isSpecialPassage(p.name) && linkable(p.name)).map(p => ({
+  return workspace.getPassageDestinations().filter(p => !isSpecialPassage(p.name) && linkable(p.name)).map(p => ({
     label: p.name,
     kind: 18, // CompletionItemKind.Reference
-    detail: 'uri' in p ? p.uri : 'Compiler-generated media',
+    detail: 'uri' in p ? p.uri : 'text' in p ? 'Imported HTML passage' : 'Compiler-generated media',
   }));
 }
 

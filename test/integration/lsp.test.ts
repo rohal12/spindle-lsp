@@ -18,7 +18,7 @@ import {
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CodeAction, CompletionItem, DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
+import type { CodeAction, CodeLens, CompletionItem, DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { TWEE_SOURCE_GLOB } from '../../src/core/workspace/compiler-project.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
@@ -1292,6 +1292,102 @@ describe('Integration: LSP server over stdio', () => {
     expect(missing).toContainEqual(expect.objectContaining({ code: 'SP004', message: expect.stringContaining('"Missing"') }));
   });
 
+  it('protects imported startup metadata and compiler-owned names during rename (#503, #504)', async () => {
+    const story = ':: StoryVariables\n\n:: Lobby\n[[bell]] [[Library]] [[Hall]]\n:: Hall\n{unknownMacro}\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["base.html","story.tw","bell.svg"]}',
+      'base.html': '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Lobby">Old lobby</tw-passagedata>'
+        + '<tw-passagedata pid="2" name="Library">Books</tw-passagedata></tw-storydata>',
+      'story.tw': story,
+      'bell.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(uri, hasCode('SP100'));
+    const rename = (line: number, newName: string) => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line, character: 4 }, newName,
+    });
+    await expect(rename(2, 'Atrium')).rejects.toThrow('starting passage selected by imported StoryData');
+    for (const name of ['Library', 'bell']) {
+      await expect(rename(4, name)).rejects.toThrow('a passage with that name already exists');
+    }
+    expect((await rename(4, 'Atrium')).changes?.[uri]).toHaveLength(2);
+  });
+
+  it('uses effective HTML destinations for diagnostics, completion and creation (#505)', async () => {
+    const story = ':: StoryVariables\n\n:: Start\n[[Library]] [[Draft]]\n:: Draft\nAuthored\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","base.html"],"tagAliases":{"draft":"Twine.private"}}',
+      'base.html': '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Library">Books</tw-passagedata>'
+        + '<tw-passagedata pid="2" name="Draft" tags="draft">Hidden</tw-passagedata></tw-storydata>',
+      'story.tw': story,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const textDocument = { uri };
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP300'));
+    const broken = diagnostics.filter(d => d.code === 'SP300');
+    expect(broken).toEqual([expect.objectContaining({ message: expect.stringContaining('Draft') })]);
+    const items = await session.conn.sendRequest<CompletionItem[]>('textDocument/completion', {
+      textDocument, position: { line: 3, character: 2 },
+    });
+    expect(items.map(item => item.label)).toContain('Library');
+    expect(items.map(item => item.label)).not.toContain('Draft');
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument, range: broken[0].range, context: { diagnostics: broken },
+    });
+    expect(actions.map(action => action.title)).not.toContain("Create passage 'Draft'");
+    expect(await session.conn.sendRequest('textDocument/definition', {
+      textDocument, position: { line: 3, character: story.split('\n')[3].indexOf('Draft') + 1 },
+    })).toBeNull();
+  });
+
+  it('recognizes imported replacement widgets without offering edits or navigation to them (#507)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","base.html"]}',
+      'base.html': '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Library">Books</tw-passagedata>'
+        + '<tw-passagedata pid="2" name="Widgets" tags="widget">{widget "badge" @label}{@label}{/widget}</tw-passagedata></tw-storydata>',
+      'story.tw': ':: StoryVariables\n\n:: Start\n{badge "new"} {badge}\n:: Widgets [widget]\n{widget "badge"}old{/widget}\n',
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const textDocument = { uri };
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP301'));
+    expect(diagnostics.filter(d => d.code === 'SP100' || d.code === 'SP301')).toEqual([
+      expect.objectContaining({ code: 'SP301', message: expect.stringContaining('expects 1 argument(s), got 0') }),
+    ]);
+    const atWidget = { textDocument, position: { line: 3, character: 2 } };
+    expect(await session.conn.sendRequest('textDocument/definition', atWidget)).toBeNull();
+    expect(await session.conn.sendRequest('textDocument/prepareRename', atWidget)).toBeNull();
+  });
+
+  it('keeps imported variable declarations read-only (#507)', async () => {
+    const line = '{print $points + $missing}';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","base.html"]}',
+      'base.html': '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Library">Books</tw-passagedata>'
+        + '<tw-passagedata pid="2" name="StoryVariables">$points = 3</tw-passagedata></tw-storydata>',
+      'story.tw': `:: StoryVariables\n$local = 1\n:: Start\n${line}\n`,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const textDocument = { uri };
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP200'));
+    const undeclared = diagnostics.filter(d => d.code === 'SP200');
+    expect(undeclared).toEqual([expect.objectContaining({ message: expect.stringContaining('$missing') })]);
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument, range: undeclared[0].range, context: { diagnostics: undeclared },
+    });
+    expect(actions.map(action => action.title)).not.toContain("Declare '$missing' in StoryVariables");
+    expect(await session.conn.sendRequest('textDocument/prepareRename', {
+      textDocument, position: { line: 3, character: line.indexOf('$points') + 2 },
+    })).toBeNull();
+  });
+
   it('watches compiler-selected story folders outside the editor project', async () => {
     const parent = makeTempWorkspace();
     const dir = join(parent, 'project');
@@ -1410,6 +1506,11 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.conn.sendRequest('textDocument/definition', atLink)).toMatchObject({
       uri, range: { start: { line: 2, character: 0 }, end: { line: 2, character: source.split('\n')[2].length } },
     });
+    const lenses = await session.conn.sendRequest<CodeLens[]>('textDocument/codeLens', { textDocument: { uri } });
+    expect(lenses).toContainEqual(expect.objectContaining({
+      command: expect.objectContaining({ title: '1 reference' }),
+      range: { start: { line: 2, character: 0 }, end: { line: 2, character: source.split('\n')[2].length } },
+    }));
     await didOpen(session, uri, source);
     expect(await session.conn.sendRequest('textDocument/formatting', {
       textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
