@@ -172,6 +172,15 @@ export class VariableTracker {
     this.shapeSafety = undefined;
   }
 
+  /** Index full passage bodies. Imported declarations have no edit location. */
+  setDeclarations(sigil: DeclarationSigil, markup: PassageMarkup | undefined): void {
+    const scope = sigil === '$' ? this.variables : this.transients;
+    if (markup) {
+      scope.read(markup.content, markup.passage.headerEnd.end.line + 1, markup.doc.uri || undefined);
+    } else scope.clear();
+    this.shapeSafety = undefined;
+  }
+
   /**
    * Scan a document for variable usages: the `$` and `%` references in the
    * markup of its passages (see `collectVariableReferences`). The workspace

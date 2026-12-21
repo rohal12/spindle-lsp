@@ -310,6 +310,39 @@ it('validates an imported entry passage against the compiler HTML passages (#493
   expect(cli('check', '--format=json').stdout).toContain('SP004');
 });
 
+it('reports an omitted imported start without an authored StoryData (#506)', () => {
+  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n\n:: Chapter\n');
+  writeFileSync(join(directory, 'base.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + '<tw-passagedata pid="1" name="Imported" tags="Twine.private">Hidden</tw-passagedata></tw-storydata>');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","base.html"]}');
+  const result = cli('check', '--format=json');
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain('SP004');
+  expect(result.stdout).toContain('Imported');
+});
+
+it('uses effective imported defaults and both compiler-allocated HTML scripts (#507)', () => {
+  const define = (name: string) => `<script id="twine-user-script" type="text/twine-javascript">Story.defineMacro({name:"${name}",render(){return null;}});</script>`;
+  writeFileSync(join(directory, 'one.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + define('caption') + '<tw-passagedata pid="1" name="Start">Welcome</tw-passagedata>'
+    + '<tw-passagedata pid="2" name="StoryVariables">$points = 3</tw-passagedata>'
+    + '<tw-passagedata pid="3" name="StoryTransients">%level = 1</tw-passagedata></tw-storydata>');
+  writeFileSync(join(directory, 'two.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + define('subtitle') + '<tw-passagedata pid="1" name="Start">Welcome</tw-passagedata></tw-storydata>');
+  const story = ':: StoryVariables\n$local = 0\n:: Story JavaScript\n{caption} {subtitle} {print $points + %level}\n';
+  writeFileSync(join(directory, 'story.tw'), story);
+  const check = (...sources: string[]) => {
+    writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources }));
+    return cli('check', '--format=json');
+  };
+  const imported = check('story.tw', 'one.html', 'two.html');
+  expect(imported.status).toBe(0);
+  expect(imported.stdout).not.toMatch(/SP100|SP200|SP202|SP203/);
+  const authored = check('one.html', 'two.html', 'story.tw');
+  expect(authored.stdout).toContain('SP200');
+  expect(authored.stdout).not.toMatch(/SP100|SP202|SP203/);
+});
+
 it.each([['story.tw', true], ['story.tw2', false]])('checks Twee 2 input %s and preserves the legacy header (#494)', async (file, twee2Compat) => {
   const source = '::  Start\n[[Hall]] {unknownMacro}\n:: Hall [chapter] <200,100>\n';
   writeFileSync(join(directory, file), source);

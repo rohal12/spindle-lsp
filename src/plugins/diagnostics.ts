@@ -235,8 +235,9 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
       markups.set(passage.passage, passage);
     }
   }
-  const effective = new Set(workspace.passages.getEffectivePassages());
+  const effective = new Set(workspace.getEffectiveAuthoredPassages());
   const destinations = new Map([...effective].map(passage => [passage.name, passage]));
+  const namedDestinations = workspace.getPassageDestinations();
   let passageNames: ReadonlySet<string> | undefined;
   const passages = [...effective]
     .filter(isRuntimePassage).flatMap(passage => markups.get(passage) ?? []);
@@ -248,14 +249,14 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   // inferred roles do not add a second missing-destination warning.
   const validationMacros = toolingMacros.map(macro => workspace.macros.hasConfiguredParameters(macro.name) && !workspace.widgets.getEffectiveWidget(macro.name)
     ? { ...macro, widget: undefined } : macro);
-  const media = workspace.compilerMedia.filter(passage => isRuntimePassage(passage) && !destinations.has(passage.name));
   const found = validateStoryMarkup(
     [...passages.map((passage, index) => ({
       name: passage.passage.name,
       content: passage.content,
       tags: passage.passage.tags,
       metadata: { 'data-source-file': String(index) },
-    })), ...media.map(passage => ({ ...passage, content: '' }))],
+    })), ...namedDestinations.filter(passage => !('uri' in passage))
+      .map(({ name, tags }) => ({ name, tags, content: '' }))],
     validationMacros,
     // Every malformed tag and pairing error, and the checks of the markup around them
     { tolerant: true },
@@ -291,11 +292,10 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   return {
     effective,
     destinations,
-    getPassageNames: () => passageNames ??= new Set([...destinations.values(), ...media]
-      .filter(isRuntimePassage).map(passage => passage.name)),
+    getPassageNames: () => passageNames ??= new Set(namedDestinations.map(passage => passage.name)),
     diagnosticOwner: missingStoryVariablesOwner(workspace),
-    storyVariables: workspace.passages.getStoryVariables(),
-    storyTransients: workspace.passages.getStoryTransients(),
+    storyVariables: workspace.getVariableDeclarationPassage('StoryVariables'),
+    storyTransients: workspace.getVariableDeclarationPassage('StoryTransients'),
     metadata: storyDataDiagnostics(documents, workspace),
     passages,
     macros,
@@ -355,18 +355,19 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
   const story = builder.build();
   const start = configured ?? (story.twine2.start || 'Start');
   const entry = workspace.passages.getEffectivePassage(start);
+  const importedEntry = workspace.getEffectiveImportedPassage(start);
   // Partial editor workspaces need not yet have Start. A source-present
   // implicit Start must still be checked for compiler omission.
-  const owner = configured ? entry ?? data ?? implicit : story.twine2.start ? data : entry;
+  const owner = configured ? entry ?? data ?? implicit : story.twine2.start ? data ?? entry : entry;
   const markup = (owner && sources.get(owner))
-    ?? (configured ? documents.find(doc => doc.passages.length > 0)?.passages[0] : undefined);
+    ?? (configured || importedEntry || (imported !== undefined && story.twine2.start)
+      ? documents.find(doc => doc.passages.length > 0)?.passages[0] : undefined);
   if (markup) {
     const diagnostics = found.get(markup.doc) ?? [];
-    const importedTags = workspace.getEffectiveImportedPassageTags(start);
     let compiled = story;
-    if (importedTags) {
-      const otherPassages = story.passages.filter(passage => passage.name !== start);
-      compiled = { ...story, passages: [...otherPassages, { name: start, tags: importedTags, text: '' }] };
+    if (importedEntry) {
+      builder.add(importedEntry, []);
+      compiled = builder.build();
     } else if (entry && workspace.tagAliases) {
       compiled = { ...story, passages: story.passages.map(p => p.name === entry.name ? { ...p, tags: entry.tags ?? [] } : p) };
     }
@@ -379,9 +380,7 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
 
 /** The names the passage `name` declares with the shape of their default, or undefined if the story has no such passage. */
 function declarationsOf(workspace: WorkspaceModel, name: 'StoryVariables' | 'StoryTransients'): Map<string, FieldSchema | undefined> | undefined {
-  const passage = name === 'StoryVariables' ? workspace.passages.getStoryVariables() : workspace.passages.getStoryTransients();
-  if (!passage || !isRuntimePassage(passage)) return undefined;
-  const markup = workspace.markup.get(passage.uri)?.passages.find((candidate) => candidate.passage === passage);
+  const markup = workspace.getVariableDefaults(name);
   if (!markup) return undefined;
   return new Map(markup.declarations.declarations.map((declaration) => [declaration.name, declaration.schema]));
 }

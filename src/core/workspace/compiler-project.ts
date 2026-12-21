@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { createRequire as createCompilerRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { FileCacheEntry, TweeTsConfig } from '@rohal12/twee-ts';
+import type { CompileOptions, FileCacheEntry, Passage, TweeTsConfig } from '@rohal12/twee-ts';
 import { isRegularFile } from './regular-files.js';
 
 const requireCompiler = createCompilerRequire(import.meta.url);
@@ -18,10 +18,11 @@ export interface CompilerProject {
   root: string;
   sources?: CompilerSources;
   sourcePaths?: ReadonlyMap<string, string>;
-  importedStoryData?: { path: string; text: string };
-  importedPassages?: ReadonlyMap<string, { path: string; tags: string[] }>;
+  htmlSources?: ReadonlyMap<string, FileCacheEntry['passages']>;
+  generatedHtmlCode?: ReadonlyMap<Passage, string>;
   formatError?: Error;
   media?: readonly { name: string; tags: string[] }[];
+  compilerOwnedNames?: ReadonlySet<string>;
   inputs: readonly string[];
   formatDirs?: readonly string[];
   tagAliases?: TagAliases;
@@ -69,7 +70,8 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       : (await compileIncremental({ ...options, sources: files.map(file => file.path) }, cache)).story;
     const sources = new Map<string, 'story' | 'script'>();
     const sourcePaths = new Map<string, string>();
-    const importedPassages = new Map<string, { path: string; tags: string[] }>();
+    const htmlSources = new Map<string, FileCacheEntry['passages']>();
+    const htmlCache = new Map<string, FileCacheEntry>();
     const html = /\.html?$/i;
     const recordFormatError = (path: string, message: string) => {
       project.formatError ??= new Error(`Cannot determine the story format: ${resolve(path)}: ${message}`);
@@ -82,11 +84,9 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       const entry = cache.get(path);
       const error = entry?.diagnostics.find(diagnostic => diagnostic.level === 'error');
       if (error) recordFormatError(path, error.message);
-      for (const passage of entry?.passages ?? []) {
-        if (passage.name === 'StoryData') {
-          project.importedStoryData = { path: identity, text: passage.text };
-        }
-        importedPassages.set(passage.name, { path: identity, tags: passage.tags });
+      if (entry?.passages.length) {
+        htmlSources.set(identity, entry.passages);
+        htmlCache.set(path, entry);
       }
     }
     // The compiler allocates names for media, including collisions with
@@ -95,6 +95,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       if (passage.source || !passage.tags.some(tag => /^Twine\.(image|audio|video|vtt)$/.test(tag))) return [];
       return [{ name: passage.name, tags: [...passage.tags] }];
     });
+    project.compilerOwnedNames = new Set(story.passages.filter(passage => !passage.source).map(passage => passage.name));
     for (const { level, file, line, message } of result.diagnostics) {
       if (level !== 'error' || !file || line !== undefined) continue;
       const identity = sourceIdentity(file);
@@ -111,7 +112,8 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     }
     project.sources = sources;
     project.sourcePaths = sourcePaths;
-    project.importedPassages = importedPassages;
+    project.htmlSources = htmlSources;
+    project.generatedHtmlCode = await discoverGeneratedHtmlCode(options, htmlCache);
   }
 
   if (config.formatId) {
@@ -120,6 +122,38 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     project.formatDirs = format ? [...dirs, dirname(format.filename)] : dirs;
   }
   return project;
+}
+
+/** Ask the compiler which HTML code inputs have generated names. The cache
+ * keeps that identity, while StoryBuilder's public passage copies omit it. */
+async function discoverGeneratedHtmlCode(options: CompileOptions, html: ReadonlyMap<string, FileCacheEntry>) {
+  const { compileIncremental } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  const inputs = [...html.values()].flatMap(entry => entry.passages)
+    .filter(passage => passage.tags.some(tag => tag === 'script' || tag === 'stylesheet'));
+  const names = new Set(inputs.map(passage => passage.name));
+  const markers = new Map<string, Passage>();
+  const reservations = new Map<Passage, Passage[]>();
+  for (const passage of inputs) {
+    let name = `\0${markers.size}`;
+    while (names.has(name)) name += '\0';
+    markers.set(name, passage);
+    // An ordinary declaration is replaced in place. The compiler moves a
+    // generated passage out of the way and keeps it following its marker.
+    reservations.set(passage, [{ name, tags: [], text: '' }, passage, { name: passage.name, tags: [], text: '' }]);
+  }
+  if (!markers.size) return new Map<Passage, string>();
+  const projection = new Map([...html].map(([path, entry]) => [path, {
+    ...entry, passages: entry.passages.flatMap(passage => reservations.get(passage) ?? []), diagnostics: [],
+  }]));
+  const { story } = await compileIncremental({ ...options, sources: [...projection.keys()] }, projection, new Set());
+  const generated = new Map<Passage, string>();
+  let current: Passage | undefined;
+  for (const passage of story.passages) {
+    const marker = markers.get(passage.name);
+    if (marker) current = marker;
+    else if (current && !names.has(passage.name)) generated.set(current, passage.name);
+  }
+  return generated;
 }
 
 /** Run the compiler's CWD-dependent format search at the project's root. */
@@ -158,4 +192,11 @@ export function resolvePassageTags(tags: string[], aliases?: TagAliases): string
   if (!aliases || tags.length === 0) return tags;
   const { applyTagAliases } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   return applyTagAliases([{ name: '', tags, text: '' }], aliases)[0].tags;
+}
+
+export function isEmptyStorySettings(text: string): boolean {
+  const { StoryBuilder } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  const builder = new StoryBuilder();
+  builder.add({ name: 'StorySettings', tags: [], text }, []);
+  return builder.build().twine1.settings.size === 0;
 }

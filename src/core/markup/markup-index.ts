@@ -1,5 +1,6 @@
 import type { Passage } from '../types.js';
-import { DocumentMarkup, type MarkupContext } from './passage-markup.js';
+import type { ImportedPassage } from '../workspace/story-sources.js';
+import { DocumentMarkup, PassageMarkup, type MarkupContext } from './passage-markup.js';
 
 /** What the index reads from the workspace. */
 export interface MarkupSources {
@@ -42,6 +43,15 @@ export class MarkupIndex {
     const fresh = new DocumentMarkup(uri, text, passages, this.context);
     this.cache.set(uri, { markup: fresh, headers: passages });
     return fresh;
+  }
+
+  /** Imported bodies have compiler text and no editable source coordinates. */
+  readImported(passage: ImportedPassage): PassageMarkup {
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+    const doc = new DocumentMarkup('', passage.text, [], this.context ??= this.sources.context());
+    const { name, tags, runtimeOmitted } = passage;
+    return new PassageMarkup(doc, { name, tags, runtimeOmitted, uri: doc.uri, range, headerEnd: range, nameRange: range },
+      0, passage.text.length);
   }
 
   /** The macros or widgets changed: every document's markup is read again on demand. */
