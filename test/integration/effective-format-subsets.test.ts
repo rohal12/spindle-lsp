@@ -284,6 +284,38 @@ it('uses the effective compiler StoryData in mixed Twee and HTML sources (#493)'
   expect((await checkFormatting('story.tw', directory)).needsFormatting).toEqual(['story.tw']);
 });
 
+it('retains compiler-selected HTML when directory and explicit inputs overlap (#510)', async () => {
+  const config = join(directory, 'twee-ts.config.json');
+  const source = '::  Start\n';
+  writeFileSync(join(directory, 'story.tw'), source);
+  writeFileSync(config, '{"sources":[".","base.html"]}');
+  const html = join(directory, 'base.html');
+  writeFileSync(html, '<tw-storydata name="Imported" format="SugarCube" startnode="1">'
+    + '<tw-passagedata pid="1" name="Imported">Hello</tw-passagedata></tw-storydata>');
+  expect(cli('format', '--check', 'story.tw').status).toBe(0);
+  expect(await formatFiles('story.tw', directory)).toMatchObject({ formatted: 0, skipped });
+  expect(readFileSync(join(directory, 'story.tw'), 'utf8')).toBe(source);
+
+  writeFileSync(html, '<html>Incomplete export</html>');
+  await expect(formatFiles('story.tw', directory)).rejects.toThrow('Cannot determine the story format');
+});
+
+it('checks declaration errors in both imported variable scopes (#514)', () => {
+  writeFileSync(join(directory, 'earlier.tw'), ':: Earlier\n');
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["earlier.tw","story.tw","base.html"]}');
+  writeFileSync(join(directory, 'base.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + '<tw-passagedata pid="1" name="Start">Hello</tw-passagedata>'
+    + '<tw-passagedata pid="2" name="StoryVariables">$points =</tw-passagedata>'
+    + '<tw-passagedata pid="3" name="StoryTransients">%level =</tw-passagedata></tw-storydata>');
+  const report = cli('check', '--format=json', 'story.tw');
+  expect(report.status).toBe(1);
+  expect(report.stdout.match(/SP207/g)).toHaveLength(2);
+  expect(report.stdout).toContain('StoryVariables in');
+  expect(report.stdout).toContain('StoryTransients in');
+  expect(report.stdout).toContain('base.html');
+});
+
 it('withholds formatting when a compiler-selected HTML import cannot be decoded (#493)', async () => {
   const source = '::  Start\n';
   const story = join(directory, 'story.tw');

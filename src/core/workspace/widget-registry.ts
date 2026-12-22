@@ -17,7 +17,9 @@ export class WidgetRegistry {
   private incomplete = new Map<string, WidgetDef>();
 
   /** Per-URI set of lower-cased macro names opened in that document. */
-  private invokedByUri = new Map<string, Set<string>>();
+  private invokedByUri = new Map<string, Map<string, number>>();
+  private importedInvocations = new Map<string, number>();
+  private invoked?: Set<string>;
 
   /**
    * Read effective story passages in compiler order. Superseded passages may
@@ -100,27 +102,44 @@ export class WidgetRegistry {
    * stored lower-cased.
    */
   recordInvocations(uri: string, passages: readonly PassageMarkup[]): void {
-    const names = new Set<string>();
+    this.invokedByUri.set(uri, this.countInvocations(passages));
+    this.invoked = undefined;
+  }
+
+  recordImportedInvocations(passages: readonly PassageMarkup[]): void {
+    this.importedInvocations = this.countInvocations(passages);
+    this.invoked = undefined;
+  }
+
+  private countInvocations(passages: readonly PassageMarkup[]): Map<string, number> {
+    const names = new Map<string, number>();
+    const add = (name: string, count: number) => names.set(name, (names.get(name) ?? 0) + count);
     for (const passage of passages) {
-      if (passage.bracketLinks.length > 0) names.add('link');
-      for (const macro of passage.invocations) {
-        names.add(macro.name.toLowerCase());
-      }
+      if (passage.bracketLinks.length > 0) add('link', passage.bracketLinks.length);
+      for (const macro of passage.invocations) add(macro.name.toLowerCase(), 1);
     }
-    this.invokedByUri.set(uri, names);
+    return names;
   }
 
   /** Forget all recorded invocations. */
   clearInvocations(): void {
     this.invokedByUri.clear();
+    this.importedInvocations.clear();
+    this.invoked = undefined;
   }
 
   /** Whether any recorded document invokes the widget `{name}`. */
   isInvoked(name: string): boolean {
-    const key = name.toLowerCase();
-    for (const names of this.invokedByUri.values()) {
-      if (names.has(key)) return true;
+    if (!this.invoked) {
+      this.invoked = new Set(this.importedInvocations.keys());
+      for (const names of this.invokedByUri.values()) {
+        for (const called of names.keys()) this.invoked.add(called);
+      }
     }
-    return false;
+    return this.invoked.has(name.toLowerCase());
+  }
+
+  importedUsageCount(name: string): number {
+    return this.importedInvocations.get(name.toLowerCase()) ?? 0;
   }
 }

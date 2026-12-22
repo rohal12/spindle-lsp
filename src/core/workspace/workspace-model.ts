@@ -24,7 +24,7 @@ import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
-import { resolvePassageTags, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
+import { movedMediaDestination, resolvePassageTags, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
 import { effectiveStorySources, type ImportedPassage, type StoryPassage, type StorySource } from './story-sources.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
@@ -281,6 +281,23 @@ export class WorkspaceModel extends EventEmitter {
     return usesTwee2(selected, this.compilerProject);
   }
 
+  async movedMediaDestination(renamed: ReadonlyMap<string, string>): Promise<string | undefined> {
+    const project = this.compilerProject;
+    if (!project?.media?.length) return undefined;
+    const current = new Map<string, string>();
+    const after = new Map<string, string>();
+    for (const uri of this.passages.getDocumentUris()) {
+      const disk = this.diskUri(uri);
+      if (!disk.startsWith('file:')) continue;
+      const path = fileURLToPath(disk);
+      if (project.sources?.get(path) !== 'story') continue;
+      current.set(path, this.documents.getText(uri)!);
+      const text = renamed.get(uri);
+      if (text !== undefined) after.set(path, text);
+    }
+    return after.size ? movedMediaDestination(project, current, after) : undefined;
+  }
+
   /** Return imported metadata only when its source follows the live authored StoryData. */
   getEffectiveImportedStoryData(): string | undefined {
     return this.getEffectiveImportedPassage('StoryData')?.text;
@@ -317,10 +334,11 @@ export class WorkspaceModel extends EventEmitter {
     const inputs = [...uris].sort(this.compareSources).map(uri => {
       const script = this.isMacroSource(uri)
         && (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script');
+      const imported = this.importedSources.get(uri);
       return {
         authored: this.passages.getPassagesInDocument(uri),
         scriptUri: script ? uri : undefined,
-        imported: this.importedSources.get(uri),
+        imported: imported && { uri, passages: imported },
       };
     });
     const ordered = effectiveStorySources(inputs, this.compilerProject?.generatedHtmlCode, this.tagAliases);
@@ -519,7 +537,15 @@ export class WorkspaceModel extends EventEmitter {
     for (const uri of this.documents.getUris()) {
       if (this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] }, true);
     }
-    this.variables.setStoryPassages(this.getEffectiveStoryMarkup(effectPassages));
+    const storyMarkup = this.getEffectiveStoryMarkup(effectPassages);
+    this.widgets.recordImportedInvocations(storyMarkup.filter(passage => !passage.doc.uri));
+    this.variables.setStoryPassages(storyMarkup);
+  }
+
+  *effectiveImportedMarkup() {
+    for (const passage of this.effectiveStory().ordered) {
+      if ('sourceUri' in passage) yield { passage, markup: this.markup.readImported(passage) };
+    }
   }
 
   /** Include imported bodies in compiler order, with coordinates only for authored passages. */

@@ -150,7 +150,9 @@ export async function runCheck(args: string[]): Promise<number> {
     }
 
     // Compute diagnostics for each file
-    const diagOptions: DiagnosticOptions = {};
+    const diagOptions: DiagnosticOptions = {
+      importedDeclarationOwner: workspace.passages.getDocumentUris().find(uri => fileContents.has(uri)),
+    };
     if (options.maxLineLength !== null) {
       diagOptions.maxLineLength = options.maxLineLength;
     }

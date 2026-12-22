@@ -1,4 +1,3 @@
-import { isMacroSource } from './macro-sources.js';
 import type { WorkspaceModel } from './workspace-model.js';
 
 /**
@@ -18,5 +17,5 @@ import type { WorkspaceModel } from './workspace-model.js';
  * the document that reported the problem.
  */
 export function missingStoryVariablesOwner(workspace: WorkspaceModel): string | undefined {
-  return workspace.passages.getDocumentUris().find(u => !isMacroSource(u));
+  return workspace.passages.getDocumentUris().find(u => !workspace.isMacroSource(u));
 }

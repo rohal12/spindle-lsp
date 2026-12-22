@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import {
   builtinMacros,
   effectiveWidgetDefinitions,
@@ -73,6 +74,8 @@ import { ClosingTagEdits } from './closing-tags.js';
  */
 export interface DiagnosticOptions {
   maxLineLength?: number;
+  /** Batch checks publish diagnostics only for selected documents. */
+  importedDeclarationOwner?: string;
 }
 
 export function computeDiagnostics(uri: string, workspace: WorkspaceModel, options?: DiagnosticOptions): SpindleDiagnostic[] {
@@ -115,13 +118,14 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
     attempt(() => widgetDiagnostics(passage, story, workspace, destinations));
   }
   attempt(() => versionDiagnostics(uri, doc, story, workspace));
-  attempt(() => storyVariablesDiagnostics(uri, doc, story, workspace));
+  attempt(() => storyVariablesDiagnostics(uri, doc, story, workspace,
+    options?.importedDeclarationOwner ?? story.diagnosticOwner));
   attempt(() => arrayMemberDiagnostics(uri, workspace));
   attempt(() => linkDiagnostics(doc).filter(diagnostic => {
     const passage = doc.passageAt(diagnostic.range.start);
     return passage !== undefined && effective.has(passage.passage);
   }));
-  attempt(() => unusedWidgetDiagnostics(doc, story));
+  attempt(() => unusedWidgetDiagnostics(doc, story, workspace));
   if (options?.maxLineLength) {
     const maxLength = options.maxLineLength;
     attempt(() => lineLengthDiagnostics(doc, maxLength));
@@ -192,8 +196,6 @@ interface StoryReport {
   readonly widgets: ReadonlyMap<string, DefinedWidget>;
   readonly widgetList: readonly DefinedWidget[];
   readonly widgetNamesByPassage: ReadonlyMap<Passage, readonly string[]>;
-  /** The lower-case names of the macros the story invokes. */
-  readonly invoked: ReadonlySet<string>;
   /** What StoryVariables declares; undefined while the story has no such passage. */
   readonly variables: ReadonlyMap<string, FieldSchema | undefined> | undefined;
   /** What StoryTransients declares; undefined while the story has no such passage. */
@@ -280,15 +282,6 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   const widgets = new Map(effectiveWidgetDefinitions([...sources.keys()]).map(definition => [
     definition.name.toLowerCase(), { definition, passage: sources.get(definition)! },
   ]));
-  const invoked = new Set<string>();
-  for (const passage of passages) {
-    if (!passage.isMarkup) continue;
-    if (passage.bracketLinks.length > 0) invoked.add('link');
-    for (const token of passage.invocations) {
-      invoked.add(token.name.toLowerCase());
-    }
-  }
-
   return {
     effective,
     destinations,
@@ -306,7 +299,6 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     widgets,
     widgetList,
     widgetNamesByPassage,
-    invoked,
     variables: declarationsOf(workspace, 'StoryVariables'),
     transients: declarationsOf(workspace, 'StoryTransients'),
     variableDiagnostics: new Map(),
@@ -530,7 +522,9 @@ function variableDiagnostics(passage: PassageMarkup, story: StoryReport): Spindl
 // StoryVariables declarations (SP202, SP207) and array members (SP206)
 // ---------------------------------------------------------------------------
 
-function storyVariablesDiagnostics(uri: string, doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
+function storyVariablesDiagnostics(
+  uri: string, doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel, importedOwner: string | undefined,
+): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
 
   // SP202: Spindle refuses to start without a StoryVariables passage, whether
@@ -551,17 +545,18 @@ function storyVariablesDiagnostics(uri: string, doc: DocumentMarkup, story: Stor
     }
   }
 
-  // SP207: lines Spindle cannot read as declarations
-  const storyVars = story.storyVariables;
-  if (storyVars?.uri === uri) {
-    for (const invalid of workspace.variables.getInvalidDeclarations()) {
-      diagnostics.push(makeDiag(invalid.range, DiagnosticCode.InvalidDeclaration, `${invalid.message} ${WILL_NOT_START}`));
-    }
-  }
-  const storyTransients = story.storyTransients;
-  if (storyTransients?.uri === uri) {
-    for (const invalid of workspace.variables.getInvalidTransientDeclarations()) {
-      diagnostics.push(makeDiag(invalid.range, DiagnosticCode.InvalidDeclaration, `${invalid.message} ${WILL_NOT_START}`));
+  // Imported bodies have synthetic offsets. Anchor their errors on the
+  // selected authored owner and identify the export in the message.
+  for (const name of ['StoryVariables', 'StoryTransients'] as const) {
+    const authored = name === 'StoryVariables' ? story.storyVariables : story.storyTransients;
+    const imported = !authored && uri === importedOwner ? workspace.getEffectiveImportedPassage(name) : undefined;
+    if (authored?.uri !== uri && !imported) continue;
+    const errors = name === 'StoryVariables' ? workspace.variables.getInvalidDeclarations()
+      : workspace.variables.getInvalidTransientDeclarations();
+    for (const error of errors) {
+      const location = imported ? `${name} in ${fileURLToPath(imported.sourceUri)}: ` : '';
+      const range = imported ? doc.passages[0].passage.headerEnd : error.range;
+      diagnostics.push(makeDiag(range, DiagnosticCode.InvalidDeclaration, `${location}${error.message} ${WILL_NOT_START}`));
     }
   }
   return diagnostics;
@@ -1121,11 +1116,11 @@ function widgetDiagnostics(passage: PassageMarkup, story: StoryReport, workspace
  * lookup. Invocations from JavaScript-generated markup cannot be seen, hence
  * hint severity.
  */
-function unusedWidgetDiagnostics(doc: DocumentMarkup, story: StoryReport): SpindleDiagnostic[] {
+function unusedWidgetDiagnostics(doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
   for (const { definition, passage } of story.widgetList) {
     if (passage.doc !== doc || story.widgets.get(definition.name.toLowerCase())?.definition !== definition) continue;
-    if (story.invoked.has(definition.name.toLowerCase())) continue;
+    if (workspace.widgets.isInvoked(definition.name)) continue;
     diagnostics.push(makeDiag(
       passage.range(definition.start, definition.end),
       DiagnosticCode.UnusedWidget,

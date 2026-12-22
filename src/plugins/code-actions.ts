@@ -572,7 +572,7 @@ function fixBrokenLink(uri: string, diag: SpindleDiagnostic, editPassage: Passag
 
 function passageCreation(uri: string, name: string, workspace: WorkspaceModel, append: (body: string) => TextEdit): CodeAction | undefined {
   const text = workspace.documents.getText(uri);
-  const encoded = encodePassageName(name);
+  const encoded = encodePassageName(name, workspace.usesTwee2(uri));
   if (text === undefined || workspace.hasPassageName(name) || encoded === undefined || !emptyPassageIsDestination(name)) return;
   const edit = append(`\n:: ${encoded}\n`);
   return {

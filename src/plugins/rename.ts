@@ -1,4 +1,7 @@
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { ErrorCodes, ResponseError } from 'vscode-languageserver';
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { Passage, Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { normalizeStoryData, readStoryData } from '../core/workspace/story-data.js';
@@ -13,7 +16,7 @@ import { encodeEnclosingMarkup, passageRefAt, type PassageRef } from '../core/ma
 import type { PassageMarkup } from '../core/markup/passage-markup.js';
 import { encodeStringLiteralBody } from '../core/parsing/js-string-literal.js';
 import { workspaceMacroHeads, macroHeadAt } from '../core/markup/macro-heads.js';
-import { encodePassageName, isReservedPassageName, parsePassageHeader } from '../core/parsing/passage-parser.js';
+import { encodePassageName, isReservedPassageName, parseCompilerTwee } from '../core/parsing/passage-parser.js';
 import {
   findPassageRefs,
   findVariableReferences,
@@ -60,8 +63,10 @@ export function computeRename(
   workspace: WorkspaceModel,
 ): Map<string, RenameEdit[]> {
   const symbol = resolveSymbolAtCursor(uri, position, workspace);
-  if (!symbol) return new Map();
+  return symbol ? renameSymbol(uri, symbol, newName, workspace) : new Map();
+}
 
+function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspace: WorkspaceModel): Map<string, RenameEdit[]> {
   const edits = new Map<string, RenameEdit[]>();
 
   function addEdit(editUri: string, range: Range, text: string) {
@@ -93,6 +98,11 @@ export function computeRename(
             .at(documentUri, head.range);
         }
       }
+      for (const { passage, markup } of workspace.effectiveImportedMarkup()) {
+        if (markup.pieces.some(piece => piece.kind === 'passage' && piece.name === symbol.name)) {
+          throw importedReferenceError(passage.sourceUri).at(uri, symbol.range);
+        }
+      }
       const refEdits: Array<{ uri: string; ref: PassageRef; text: string }> = [];
       for (const { uri: refUri, ref } of findPassageRefs(symbol.name, workspace)) {
         try {
@@ -118,7 +128,8 @@ export function computeRename(
       }
       const encoded = encodePassageName(newName);
       for (const declaration of workspace.passages.getPassages(symbol.name)) {
-        if (encoded === undefined) {
+        if (encoded === undefined || (workspace.usesTwee2(declaration.uri) &&
+          !legacyHeaderPreserved(declaration, encoded, newName, workspace))) {
           const reason = /[\r\n]/.test(newName) ? 'a passage header is a single line' : 'a passage header cannot represent that name exactly';
           throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: ${reason}.`).at(declaration.uri, declaration.nameRange);
         }
@@ -154,6 +165,11 @@ export function computeRename(
       if (bareName === symbol.name) return new Map();
       if (workspace.variables.getDeclared().has(bareName) || workspace.variables.getDeclaredTransient().has(bareName)) {
         throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: a variable with that name already exists.`).at(uri, symbol.range);
+      }
+      for (const { passage, markup } of workspace.effectiveImportedMarkup()) {
+        if (collectVariableReferences(markup).some(ref => ref.sigil === symbol.sigil && ref.name === symbol.name)) {
+          throw importedReferenceError(passage.sourceUri).at(uri, symbol.range);
+        }
       }
       const refs = symbol.sigil === '%'
         ? findTransientReferences(symbol.name, workspace, true)
@@ -225,6 +241,15 @@ export function computeRename(
       if (destination && destination.name.toLowerCase() !== symbol.name.toLowerCase()) {
         throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: a widget with that name already exists.`).at(uri, symbol.range);
       }
+      const lowerName = symbol.name.toLowerCase();
+      if (newName.toLowerCase() !== lowerName) {
+        for (const { passage, markup } of workspace.effectiveImportedMarkup()) {
+          if ((lowerName === 'link' && markup.bracketLinks.length > 0) ||
+            markup.invocations.some(call => call.name.toLowerCase() === lowerName)) {
+            throw importedReferenceError(passage.sourceUri).at(uri, symbol.range);
+          }
+        }
+      }
       // Rename invocations
       const invocationRefs = findWidgetReferences(symbol.name, workspace, false);
       // Brackets dispatch to the fixed name `link`. There is no widget name
@@ -249,6 +274,21 @@ export function computeRename(
   }
 
   return edits;
+}
+
+function importedReferenceError(sourceUri: string): RenameError {
+  return new RenameError(`Cannot rename: a reference in compiler-selected HTML source ${fileURLToPath(sourceUri)} needs to be updated in the source project.`);
+}
+
+function legacyHeaderPreserved(declaration: Passage, encoded: string, name: string, workspace: WorkspaceModel): boolean {
+  const line = splitLines(workspace.documents.getText(declaration.uri)!)[declaration.nameRange.start.line];
+  const { start, end } = declaration.nameRange;
+  const before = parseCompilerTwee(line, true).passages[0];
+  const result = parseCompilerTwee(line.slice(0, start.character) + encoded + line.slice(end.character), true);
+  const after = result.passages[0];
+  return result.passages.length === 1 && after.name === name
+    && isDeepStrictEqual(after.tags, before.tags) && isDeepStrictEqual(after.metadata, before.metadata)
+    && !result.diagnostics.some(diagnostic => diagnostic.level === 'error');
 }
 
 /** Public parser attribution, indexed once per passage in source coordinates. */
@@ -493,22 +533,9 @@ function resolveSymbolAtCursor(
   position: Position,
   workspace: WorkspaceModel,
 ): SymbolInfo | null {
-  const text = workspace.documents.getText(uri);
-  if (text === undefined || !workspace.hasPassages(uri)) return null;
-
-  const lines = splitLines(text);
-  if (position.line >= lines.length) return null;
-  const line = lines[position.line];
-
-  // --- Passage header ---
-  const header = parsePassageHeader(line, position.line);
+  const header = workspace.passages.nameAt(uri, position);
   if (header) {
-    const { start, end } = header.nameRange;
-    if (position.character >= start.character && position.character <= end.character) {
-      // A reserved name (StoryInit, StoryVariables, ...) is the passage's role, not a label
-      if (isReservedPassageName(header.name)) return null;
-      return { kind: 'passage', name: header.name, range: header.nameRange };
-    }
+    return isReservedPassageName(header.name) ? null : { kind: 'passage', name: header.name, range: header.nameRange };
   }
 
   // --- $variable / %transient ---
@@ -567,23 +594,38 @@ export const renamePlugin: SpindlePlugin = {
       };
     });
 
-    ctx.connection.onRenameRequest((params) => {
-      let editsMap: Map<string, RenameEdit[]>;
+    ctx.connection.onRenameRequest(({ textDocument: { uri }, position, newName }) => {
+      const workspace = ctx.workspace;
+      const symbol = resolveSymbolAtCursor(uri, position, workspace);
+      if (!symbol) return workspaceEdit(new Map(), ctx.documentVersion);
       try {
-        editsMap = computeRename(
-          params.textDocument.uri,
-          { line: params.position.line, character: params.position.character },
-          params.newName,
-          ctx.workspace,
-        );
+        const edits = renameSymbol(uri, symbol, newName, workspace);
+        const edit = workspaceEdit(edits, ctx.documentVersion);
+        if (symbol.kind === 'passage' && edits.size && workspace.compilerMedia.length) {
+          const generation = workspace.markup.generation;
+          const updated = new Map([...edits].map(([uri, changes]) => {
+            const doc = TextDocument.create(uri, 'twee', 0, workspace.documents.getText(uri)!);
+            return [uri, TextDocument.applyEdits(doc, changes)];
+          }));
+          return workspace.movedMediaDestination(updated).then(moved => {
+            if (generation !== workspace.markup.generation) {
+              return new ResponseError(ErrorCodes.InvalidParams, 'The story changed while checking the rename. Retry with the current sources.');
+            }
+            if (moved !== undefined) {
+              const error = new RenameError(`Cannot rename: the compiler would change the generated media destination ${JSON.stringify(moved)}.`)
+                .at(uri, symbol.range);
+              return new ResponseError(ErrorCodes.InvalidParams, error.message);
+            }
+            return edit;
+          });
+        }
+        return edit;
       } catch (error) {
         if (error instanceof RenameError) {
           return new ResponseError(ErrorCodes.InvalidParams, error.message);
         }
         throw error;
       }
-
-      return workspaceEdit(editsMap, ctx.documentVersion);
     });
   },
 };

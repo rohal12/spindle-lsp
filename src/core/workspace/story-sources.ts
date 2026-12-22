@@ -3,6 +3,7 @@ import type { Passage } from '../types.js';
 import { isEmptyStorySettings, resolvePassageTags, type TagAliases } from './compiler-project.js';
 
 export interface ImportedPassage {
+  sourceUri: string;
   name: string;
   tags: string[];
   text: string;
@@ -17,7 +18,7 @@ export type StorySource = StoryPassage | StandaloneScript;
 export interface StoryInput {
   authored: readonly Passage[];
   scriptUri?: string;
-  imported?: FileCacheEntry['passages'];
+  imported?: { uri: string; passages: FileCacheEntry['passages'] };
 }
 
 /** Keep the first compiler slot for ordinary duplicates, even across HTML and Twee. */
@@ -30,9 +31,11 @@ export function effectiveStorySources(
   for (const { authored, scriptUri, imported } of inputs) {
     if (scriptUri) ordered.set(Symbol(), { scriptUri });
     for (const passage of authored) ordered.set(passage.name, passage);
-    for (const passage of imported ?? []) {
+    if (!imported) continue;
+    for (const passage of imported.passages) {
       const generated = generatedNames?.get(passage);
       ordered.set(generated ? Symbol() : passage.name, {
+        sourceUri: imported.uri,
         name: generated ?? passage.name,
         tags: resolvePassageTags(passage.tags, aliases),
         text: passage.text,

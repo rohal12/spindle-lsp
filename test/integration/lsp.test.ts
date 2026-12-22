@@ -18,7 +18,7 @@ import {
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CodeAction, CodeLens, CompletionItem, DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
+import type { CodeAction, CodeLens, CompletionItem, DidChangeWatchedFilesRegistrationOptions, DocumentLink, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { TWEE_SOURCE_GLOB } from '../../src/core/workspace/compiler-project.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
@@ -1386,6 +1386,114 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.conn.sendRequest('textDocument/prepareRename', {
       textDocument, position: { line: 3, character: line.indexOf('$points') + 2 },
     })).toBeNull();
+  });
+
+  it('counts effective imported widget calls and rejects partial renames (#511, #512, #513)', async () => {
+    const story = ':: StoryVariables\n$name = "reader"\n:: StoryTransients\n%level = 1\n'
+      + ':: Start\n[[Target]] {unknownMacro}\n:: Target\n:: Widgets [widget]\n'
+      + '{widget "greet"}hello{/widget}\n{widget "link" @label @target}{@label}{/widget}\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","base.html"]}',
+      'base.html': '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Library">{GrEeT} [[Target]] {goto "Target"} {print $name + %level}</tw-passagedata>'
+        + '<tw-passagedata pid="2" name="Draft" tags="Twine.private">{greet}</tw-passagedata></tw-storydata>',
+      'story.tw': story,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const textDocument = { uri };
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(diagnostics.some(diagnostic => diagnostic.code === 'SP303')).toBe(false);
+    const lenses = await session.conn.sendRequest<CodeLens[]>('textDocument/codeLens', { textDocument });
+    expect(lenses.find(lens => lens.range.start.line === 8)?.command?.title).toBe('1 usage');
+    expect(lenses.find(lens => lens.range.start.line === 9)?.command?.title).toBe('2 usages');
+
+    const rename = (line: number, character: number, newName: string) => session.conn.sendRequest<WorkspaceEdit>(
+      'textDocument/rename', { textDocument, position: { line, character }, newName },
+    );
+    await expect(rename(6, 4, 'Reading Room')).rejects.toThrow('base.html');
+    await expect(rename(8, 10, 'salute')).rejects.toThrow('base.html');
+    await expect(rename(9, 10, 'jump')).rejects.toThrow('base.html');
+    await expect(rename(1, 2, '$reader')).rejects.toThrow('base.html');
+    await expect(rename(3, 2, '%floor')).rejects.toThrow('base.html');
+    expect((await rename(8, 10, 'GREET')).changes?.[uri]).toHaveLength(1);
+  });
+
+  it('leaves document links without targets when effective HTML replaces authored passages (#515)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","base.html"]}',
+      'story.tw': ':: Start\n[[Override]] [[Draft]] [[Local]]\n:: Override\n:: Draft\n:: Local\n',
+      'base.html': '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Override">Imported</tw-passagedata>'
+        + '<tw-passagedata pid="2" name="Draft" tags="Twine.private">Hidden</tw-passagedata></tw-storydata>',
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const links = await session.conn.sendRequest<DocumentLink[]>('textDocument/documentLink', { textDocument: { uri } });
+    expect(links.map(link => link.target)).toEqual([undefined, undefined, `${uri}#L5`]);
+  });
+
+  it.each(['story.tw2', 'story.tw'])('uses legacy name spans and validates edits in %s (#516, #518)', async filename => {
+    const story = ':: Start\n[[Hall]] [[Corridor <200,100>]]\n:: Hall [chapter] <45,60>\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': JSON.stringify({ sources: [filename], twee2Compat: filename === 'story.tw' }),
+      [filename]: story,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, filename);
+    const textDocument = { uri };
+    const position = { line: 2, character: 4 };
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP300'));
+    expect(await session.conn.sendRequest('textDocument/prepareRename', { textDocument, position }))
+      .toMatchObject({ placeholder: 'Hall' });
+    expect(await session.conn.sendRequest('textDocument/references', {
+      textDocument, position, context: { includeDeclaration: false },
+    })).toEqual([{ uri, range: { start: { line: 1, character: 2 }, end: { line: 1, character: 6 } } }]);
+    const valid = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', { textDocument, position, newName: 'Lobby' });
+    const edited = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 0, story), valid.changes![uri]);
+    expect(edited).toContain(':: Lobby [chapter] <45,60>');
+    await expect(session.conn.sendRequest('textDocument/rename', {
+      textDocument, position: { line: 1, character: 3 }, newName: 'Lobby <20,30>',
+    })).rejects.toThrow('cannot represent that name exactly');
+    const broken = diagnostics.filter(diagnostic => diagnostic.code === 'SP300');
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument, range: broken[0].range, context: { diagnostics: broken },
+    });
+    expect(actions.map(action => action.title)).not.toContain("Create passage 'Corridor <200,100>'");
+  });
+
+  it('checks media destinations against the current editor text before renaming (#517)', async () => {
+    const story = ':: Start\n[[bell]] [[bell 2]] [[Hall]]\n:: bell\n:: Hall\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","bell.svg"]}',
+      'story.tw': story.replace(':: bell', ':: Bell'),
+      'bell.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    });
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges: true } } });
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const rename = (line: number, newName: string) => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line, character: 4 }, newName,
+    });
+    await expect(rename(2, 'Chime')).rejects.toThrow('generated media destination "bell 2"');
+    expect((await rename(3, 'Lobby')).documentChanges).toHaveLength(1);
+  });
+
+  it('watches compiler-selected alias targets outside the source globs (#519)', async () => {
+    const dir = makeTempWorkspace({ 'twee-ts.config.json': '{"sources":["src"]}', 'shared.txt': ':: Start\n' });
+    mkdirSync(join(dir, 'src'));
+    symlinkSync('../shared.txt', join(dir, 'src', 'alias.tw'));
+    const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const symbols = () => session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' });
+    expect((await symbols()).map(symbol => symbol.name)).toEqual(['Start']);
+    expect(session.watchers).toContainEqual({
+      globPattern: { baseUri: pathToFileURL(dir).href, pattern: 'shared.txt' },
+    });
+    writeFileSync(join(dir, 'shared.txt'), ':: Updated\n');
+    await watchedFileChanged(session, uriFor(dir, 'shared.txt'), 2);
+    await expect.poll(async () => (await symbols()).map(symbol => symbol.name)).toEqual(['Updated']);
   });
 
   it('watches compiler-selected story folders outside the editor project', async () => {

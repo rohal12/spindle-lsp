@@ -28,7 +28,7 @@ export function computeDocumentLinks(uri: string, workspace: WorkspaceModel): Do
   if (!doc) return [];
 
   const links: DocumentLinkItem[] = [];
-  const targets = new Map(workspace.passages.getEffectivePassages()
+  const targets = new Map(workspace.getEffectiveAuthoredPassages()
     .filter(isRuntimePassage).map(passage => [passage.name, passage]));
   // Passages Spindle does not tokenize as markup (script, stylesheet,
   // StoryData, ...) hold code or data, not links: they have no references
