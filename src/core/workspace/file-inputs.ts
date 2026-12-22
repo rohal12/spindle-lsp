@@ -2,7 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
 import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin } from './macro-sources.js';
-import { readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
+import { isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
 
@@ -36,8 +36,11 @@ export async function resolveFiles(pattern: string, cwd: string, tweeOnly = fals
 }
 
 /** Read in compiler source order before analysis or writes; failures retain their path. */
-export function readFileContents(files: readonly string[]): Map<string, string> {
-  return new Map([...files].sort(compareSourcePaths).map(file => [file, readRegularFile(file)]));
+export function readFileContents(files: readonly string[], compilerProject?: CompilerProject): Map<string, string> {
+  // HTML reports use an anchor. The compiler has already decoded the import.
+  return new Map([...files].sort(compareSourcePaths).map(file => [
+    file, isCompilerHtmlSource(compilerProject, file) ? '' : readRegularFile(file),
+  ]));
 }
 
 /** Resolve overlapping CLI arguments once, using the same policy as MCP. */
@@ -58,9 +61,17 @@ export async function resolveBatchProject(
 ): Promise<BatchProject> {
   const common = commonDirectory(files);
   const invokingRoot = cwd && findProjectRoot(cwd);
-  const invokingProject = invokingRoot ? await readCompilerProject(invokingRoot) : undefined;
+  let invokingProject: CompilerProject | undefined;
+  if (invokingRoot) {
+    try {
+      invokingProject = await readCompilerProject(invokingRoot);
+    } catch (error) {
+      // With no usable membership list, require an independent project marker.
+      if (files.some(file => findProjectRoot(dirname(file), invokingRoot) === invokingRoot)) throw error;
+    }
+  }
   const roots = new Set(files.map(file => {
-    if (invokingProject?.sources?.has(file)) return invokingProject.root;
+    if (invokingProject && (invokingProject.sources?.has(file) || isCompilerHtmlSource(invokingProject, file))) return invokingProject.root;
     const dir = dirname(file);
     return findProjectRoot(dir, cwd && isWithin(dir, cwd) ? cwd : common);
   }));
@@ -72,10 +83,11 @@ export async function resolveBatchProject(
   const compilerSources = compilerProject?.sources;
   if (compilerSources) {
     const macroAliases = new Set([...selectedPaths].filter(([, path]) => isMacroSource(path)).map(([file]) => file));
-    const drafts = files.some(file => !compilerSources.has(file)
+    const htmlSources = new Set(files.filter(file => isCompilerHtmlSource(compilerProject, file)));
+    const drafts = files.some(file => !compilerSources.has(file) && !htmlSources.has(file)
       && (isTweeFile(file) || (!macroAliases.has(file) && !isMacroSource(file))));
     if (drafts) {
-      if (files.some(file => compilerSources.get(file) === 'story')) {
+      if (htmlSources.size || files.some(file => compilerSources.get(file) === 'story')) {
         throw new Error('Selection mixes compiler-selected story sources with drafts. Select them separately.');
       }
       return { root, standalone: true };
@@ -95,6 +107,11 @@ export async function resolveInputTargets(
       ? [...compilerProject.sources].filter(([, kind]) => kind === 'story').map(([path]) => path)
       : (await findProjectFiles(root, TWEE_SOURCE_GLOB)).filter(path => findProjectRoot(dirname(path), root) === root);
     const selected = new Map(stories.map(path => [path, compilerProject?.sourcePaths?.get(path) ?? path]));
+    if (!tweeOnly && selected.size === 0) {
+      for (const [path, source] of compilerProject?.sourcePaths ?? []) {
+        if (isCompilerHtmlSource(compilerProject, path)) selected.set(path, source);
+      }
+    }
     return { selected, project: { root, compilerProject } };
   }
 
@@ -107,7 +124,7 @@ export async function resolveInputTargets(
   const targets = new Map<string, string>();
   const sourceType = (path: string) => isTweeFile(path) ? 'story' : isMacroSource(path) ? 'macro' : undefined;
   for (const [target, path] of entries) {
-    const kind = compilerSources?.get(target);
+    const kind = compilerSources?.get(target) ?? (isCompilerHtmlSource(project.compilerProject, target) ? 'html' : undefined);
     if (tweeOnly && (kind ? kind !== 'story' : !isTweeFile(path) || !isTweeFile(target))) {
       throw new Error(`Expected a .tw or .twee file: ${path}`);
     }

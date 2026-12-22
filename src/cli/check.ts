@@ -109,7 +109,7 @@ export async function runCheck(args: string[]): Promise<number> {
     if (options.configPath) explicitConfig = loadConfigFile(resolve(cwd, options.configPath));
     inputs = await resolveInputTargets(options.patterns, cwd);
     uniqueFiles = [...inputs.selected.keys()];
-    contents = readFileContents(uniqueFiles);
+    contents = readFileContents(uniqueFiles, inputs.project.compilerProject);
   } catch (error) {
     console.error(escapeTerminalText(`spindle-lsp check: ${error instanceof Error ? error.message : String(error)}`));
     return 2;

@@ -343,12 +343,12 @@ export const formatPlugin: SpindlePlugin = {
 
     function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] | null {
       const languageId = ctx.documentLanguageId?.(uri);
-      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.usesTwee2(uri)) return [];
+      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.isCompilerHtmlSource(uri) || ctx.workspace.usesTwee2(uri)) return [];
       if (!ctx.workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
       const doc = TextDocument.create(uri, 'twee', 0, text);
-      const options = { ...formatOpts, filePath: uri, tagAliases: ctx.workspace.tagAliases };
+      const options = { ...formatOpts, filePath: ctx.workspace.formattingPath(uri), tagAliases: ctx.workspace.tagAliases };
       return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
     }
 

@@ -2,6 +2,7 @@ import { writeFormattedFile } from '../core/workspace/regular-files.js';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseNodeArgs } from 'node:util';
 import { resolveInputTargets, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
+import { formattingSourcePath } from '../core/workspace/compiler-project.js';
 
 import { buildProjectFormatContext, formatDocument, LEGACY_FORMAT_NOTE } from '../plugins/format.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
@@ -85,12 +86,15 @@ async function formatBatch(args: string[]): Promise<number> {
 
   for (const [filePath, text] of texts) {
     if (legacyFiles.has(filePath)) continue;
+    const selectedPath = selected.get(filePath)!;
     try {
-      const formatted = await formatDocument(text, { ...formatOpts, filePath });
+      const formatted = await formatDocument(text, {
+        ...formatOpts, filePath: formattingSourcePath(filePath, selectedPath, project.compilerProject),
+      });
 
       if (formatted !== text) {
         if (options.check) {
-          unformatted.push(relativeTo(cwd, selected.get(filePath)!));
+          unformatted.push(relativeTo(cwd, selectedPath));
         } else {
           writeFormattedFile(filePath, text, formatted);
         }

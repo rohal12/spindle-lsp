@@ -205,7 +205,9 @@ export function startServer(args: string[]): void {
         if (unreadableStories.size > 0
           && (RENAME_REQUESTS.has(method) || [...unreadableStories.values()].includes('format'))) return false;
       }
-      return model.initialized && model.isSpindleProject();
+      if (!model.initialized || !model.isSpindleProject()) return false;
+      await model.refreshMediaDestinations();
+      return true;
     }, resolveRequestUri);
 
     // Initialize each plugin with context

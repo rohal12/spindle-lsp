@@ -1432,6 +1432,8 @@ describe('Integration: LSP server over stdio', () => {
     const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP200'));
     const undeclared = diagnostics.filter(d => d.code === 'SP200');
     expect(undeclared).toEqual([expect.objectContaining({ message: expect.stringContaining('$missing') })]);
+    const outline = await session.conn.sendRequest('textDocument/documentSymbol', { textDocument });
+    expect(outline).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'StoryVariables', children: [] })]));
     const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
       textDocument, range: undeclared[0].range, context: { diagnostics: undeclared },
     });
@@ -1534,6 +1536,35 @@ describe('Integration: LSP server over stdio', () => {
     expect((await rename(3, 'Lobby')).documentChanges).toHaveLength(1);
   });
 
+  it('refreshes generated media completions and broken links after unsaved collisions (#531)', async () => {
+    const story = ':: StoryVariables\n:: Start\n[[bell]] [[bell 2]]\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["bell.svg","story.tw","new.tw"]}',
+      'story.tw': story,
+      'bell.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    });
+    writeFileSync(join(dir, 'new.tw'), Buffer.from([0xff]));
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const labels = async () => (await session.conn.sendRequest<CompletionItem[]>('textDocument/completion', {
+      textDocument: { uri }, position: { line: 2, character: 2 },
+    })).map(item => item.label);
+    await didOpen(session, uri, story);
+    await session.waitForDiagnostics(uri, hasCode('SP300'));
+    expect(await labels()).toContain('bell');
+    expect(await labels()).not.toContain('bell 2');
+    let before = session.publishes.length;
+    await didChangeFull(session, uri, 2, story + ':: bell\n');
+    expect(await labels()).toContain('bell 2');
+    await session.waitForDiagnostics(uri, diags => !diags.some(d => d.code === 'SP300'), before);
+    before = session.publishes.length;
+    await didChangeFull(session, uri, 3, story);
+    expect(await labels()).not.toContain('bell 2');
+    await session.waitForDiagnostics(uri, hasCode('SP300'), before);
+    await didOpen(session, uriFor(dir, 'new.tw'), ':: bell\n');
+    expect(await labels()).toContain('bell 2');
+  });
+
   it('watches compiler-selected alias targets outside the source globs (#519)', async () => {
     const dir = makeTempWorkspace({ 'twee-ts.config.json': '{"sources":["src"]}', 'shared.txt': ':: Start\n' });
     mkdirSync(join(dir, 'src'));
@@ -1574,6 +1605,23 @@ describe('Integration: LSP server over stdio', () => {
       expect(edits).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
       expect(TextDocument.applyEdits(TextDocument.create(uri, 'plaintext', 1, story), rangeEdits)).toBe(':: Start\n');
     }
+  });
+
+  it('uses the Twee alias for Prettier overrides in the editor (#533)', async () => {
+    const story = ':: JS [script]\nconst x="hello";\n:: Start\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["alias.tw"]}',
+      '.prettierrc.json': '{"overrides":[{"files":"*.tw","options":{"singleQuote":true,"semi":false}}]}',
+      'story.txt': story,
+    });
+    symlinkSync('story.txt', join(dir, 'alias.tw'));
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'alias.tw');
+    await didOpen(session, uri, story);
+    const edits = await session.conn.sendRequest<TextEdit[]>('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), edits)).toContain("const x = 'hello'\n");
   });
 
   it('watches compiler-selected story folders outside the editor project', async () => {
