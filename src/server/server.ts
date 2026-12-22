@@ -218,7 +218,7 @@ export function startServer(args: string[]): void {
         projectRoot: () => realProjectRoot,
         signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
           ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
-        openDocumentUri,
+        openDocument,
         documentLanguageId: uri => documents.get(uri)?.languageId,
         ...(workspaceEdit?.documentChanges
           ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
@@ -368,6 +368,17 @@ export function startServer(args: string[]): void {
   });
 
   // --- Document synchronization ---
+
+  function openDocument(uri: string): TextDocument | undefined {
+    const exact = documents.get(uri);
+    if (exact) return exact;
+    const identity = sourceIdentity(uri);
+    let editor: string | undefined;
+    for (const [candidate, target] of documentIdentities) {
+      if (target === identity) editor = candidate;
+    }
+    return editor === undefined ? undefined : documents.get(editor);
+  }
 
   function openDocumentUri(uri: string): string | undefined {
     const editor = editorUris.get(documentIdentities.get(uri) ?? sourceIdentity(uri));
