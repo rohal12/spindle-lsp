@@ -92,7 +92,6 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   if (!doc) return [];
 
   const diagnostics = [...tweeDiagnostics(doc, workspace.usesTwee2(uri))];
-  if (doc.passages.length === 0) return diagnostics;
   // A failure in one check still lets the others report. Append outside the
   // guard, without passing an unbounded batch as function arguments.
   const attempt = (check: () => SpindleDiagnostic[]) => {
@@ -106,6 +105,10 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   };
 
   const story = storyReport(workspace);
+  const importedOwner = options?.importedDeclarationOwner ?? story.diagnosticOwner;
+  attempt(() => declarationDiagnostics(doc, workspace, importedOwner));
+  if (doc.passages.length === 0) return diagnostics;
+
   for (const diagnostic of story.metadata.get(doc) ?? []) diagnostics.push(diagnostic);
   const { effective, destinations, getPassageNames } = story;
   const parentReports: ParentReports = new Map();
@@ -118,8 +121,7 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
     attempt(() => widgetDiagnostics(passage, story, workspace, destinations));
   }
   attempt(() => versionDiagnostics(uri, doc, story, workspace));
-  attempt(() => storyVariablesDiagnostics(uri, doc, story, workspace,
-    options?.importedDeclarationOwner ?? story.diagnosticOwner));
+  attempt(() => storyVariablesDiagnostics(uri, doc, story, workspace));
   attempt(() => arrayMemberDiagnostics(uri, workspace));
   attempt(() => linkDiagnostics(doc).filter(diagnostic => {
     const passage = doc.passageAt(diagnostic.range.start);
@@ -180,8 +182,6 @@ interface StoryReport {
   readonly destinations: ReadonlyMap<string, Passage>;
   readonly getPassageNames: () => ReadonlySet<string>;
   readonly diagnosticOwner: string | undefined;
-  readonly storyVariables: Passage | undefined;
-  readonly storyTransients: Passage | undefined;
   /** Compiler errors on every source StoryData, plus effective entry errors. */
   readonly metadata: ReadonlyMap<DocumentMarkup, SpindleDiagnostic[]>;
   /** Compiler-effective runtime passages, in their original story slots. */
@@ -286,9 +286,8 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     effective,
     destinations,
     getPassageNames: () => passageNames ??= new Set(namedDestinations.map(passage => passage.name)),
-    diagnosticOwner: missingStoryVariablesOwner(workspace),
-    storyVariables: workspace.getVariableDeclarationPassage('StoryVariables'),
-    storyTransients: workspace.getVariableDeclarationPassage('StoryTransients'),
+    diagnosticOwner: missingStoryVariablesOwner(workspace)
+      ?? workspace.documents.getUris().find(uri => !workspace.isMacroSource(uri)),
     metadata: storyDataDiagnostics(documents, workspace),
     passages,
     macros,
@@ -522,9 +521,7 @@ function variableDiagnostics(passage: PassageMarkup, story: StoryReport): Spindl
 // StoryVariables declarations (SP202, SP207) and array members (SP206)
 // ---------------------------------------------------------------------------
 
-function storyVariablesDiagnostics(
-  uri: string, doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel, importedOwner: string | undefined,
-): SpindleDiagnostic[] {
+function storyVariablesDiagnostics(uri: string, doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
 
   // SP202: Spindle refuses to start without a StoryVariables passage, whether
@@ -544,18 +541,24 @@ function storyVariablesDiagnostics(
       diagnostics.push(diagnostic);
     }
   }
+  return diagnostics;
+}
 
+function declarationDiagnostics(doc: DocumentMarkup, workspace: WorkspaceModel, importedOwner: string | undefined): SpindleDiagnostic[] {
+  const diagnostics: SpindleDiagnostic[] = [];
   // Imported bodies have synthetic offsets. Anchor their errors on the
   // selected authored owner and identify the export in the message.
+  const origin = { line: 0, character: 0 };
+  const anchor = doc.passages[0]?.passage.headerEnd ?? { start: origin, end: origin };
   for (const name of ['StoryVariables', 'StoryTransients'] as const) {
-    const authored = name === 'StoryVariables' ? story.storyVariables : story.storyTransients;
-    const imported = !authored && uri === importedOwner ? workspace.getEffectiveImportedPassage(name) : undefined;
-    if (authored?.uri !== uri && !imported) continue;
+    const authored = workspace.getVariableDeclarationPassage(name);
+    const imported = !authored && doc.uri === importedOwner ? workspace.getEffectiveImportedPassage(name) : undefined;
+    if (authored?.uri !== doc.uri && !imported) continue;
     const errors = name === 'StoryVariables' ? workspace.variables.getInvalidDeclarations()
       : workspace.variables.getInvalidTransientDeclarations();
     for (const error of errors) {
       const location = imported ? `${name} in ${fileURLToPath(imported.sourceUri)}: ` : '';
-      const range = imported ? doc.passages[0].passage.headerEnd : error.range;
+      const range = imported ? anchor : error.range;
       diagnostics.push(makeDiag(range, DiagnosticCode.InvalidDeclaration, `${location}${error.message} ${WILL_NOT_START}`));
     }
   }

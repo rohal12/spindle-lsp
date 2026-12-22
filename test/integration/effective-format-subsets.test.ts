@@ -300,9 +300,9 @@ it('retains compiler-selected HTML when directory and explicit inputs overlap (#
   await expect(formatFiles('story.tw', directory)).rejects.toThrow('Cannot determine the story format');
 });
 
-it('checks declaration errors in both imported variable scopes (#514)', () => {
+it.each([':: Start\n', ''])('checks both imported variable scopes with authored source %j (#514)', source => {
   writeFileSync(join(directory, 'earlier.tw'), ':: Earlier\n');
-  writeFileSync(join(directory, 'story.tw'), ':: Start\n');
+  writeFileSync(join(directory, 'story.tw'), source);
   writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["earlier.tw","story.tw","base.html"]}');
   writeFileSync(join(directory, 'base.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
     + '<tw-passagedata pid="1" name="Start">Hello</tw-passagedata>'

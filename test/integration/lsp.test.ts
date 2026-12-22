@@ -1465,12 +1465,14 @@ describe('Integration: LSP server over stdio', () => {
   it('checks media destinations against the current editor text before renaming (#517)', async () => {
     const story = ':: Start\n[[bell]] [[bell 2]] [[Hall]]\n:: bell\n:: Hall\n';
     const dir = makeTempWorkspace({
-      'twee-ts.config.json': '{"sources":["story.tw","bell.svg"]}',
+      'twee-ts.config.json': '{"sources":["other.tw","story.tw","bell.svg"]}',
+      'other.tw': ':: bell\n',
       'story.tw': story.replace(':: bell', ':: Bell'),
       'bell.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
     });
     const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges: true } } });
     const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uriFor(dir, 'other.tw'), '');
     await didOpen(session, uri, story);
     const rename = (line: number, newName: string) => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
       textDocument: { uri }, position: { line, character: 4 }, newName,

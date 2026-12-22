@@ -24,7 +24,7 @@ import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
-import { movedMediaDestination, resolvePassageTags, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
+import { movedMediaDestination, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
 import { effectiveStorySources, type ImportedPassage, type StoryPassage, type StorySource } from './story-sources.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
@@ -286,7 +286,7 @@ export class WorkspaceModel extends EventEmitter {
     if (!project?.media?.length) return undefined;
     const current = new Map<string, string>();
     const after = new Map<string, string>();
-    for (const uri of this.passages.getDocumentUris()) {
+    for (const uri of this.documents.getUris()) {
       const disk = this.diskUri(uri);
       if (!disk.startsWith('file:')) continue;
       const path = fileURLToPath(disk);
