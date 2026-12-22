@@ -78,7 +78,9 @@ export interface DiagnosticOptions {
   projectDiagnosticOwner?: string;
 }
 
-export function batchDiagnosticOptions(workspace: WorkspaceModel, selected: ReadonlyMap<string, string>): DiagnosticOptions {
+export function prepareBatchDiagnostics(workspace: WorkspaceModel, selected: ReadonlyMap<string, string>): DiagnosticOptions {
+  const errors = workspace.macros.configuredSchemaErrors();
+  if (errors.length) throw new Error(errors.join('\n'));
   return {
     projectDiagnosticOwner: workspace.passages.getDocumentUris().find(uri => selected.has(uri))
       ?? [...selected.keys()].find(uri => !workspace.isMacroSource(uri)),

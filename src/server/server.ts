@@ -370,9 +370,7 @@ export function startServer(args: string[]): void {
   // --- Document synchronization ---
 
   function openDocument(uri: string): TextDocument | undefined {
-    const exact = documents.get(uri);
-    if (exact) return exact;
-    const identity = sourceIdentity(uri);
+    const identity = documentIdentities.get(uri) ?? sourceIdentity(uri);
     let editor: string | undefined;
     for (const [candidate, target] of documentIdentities) {
       if (target === identity) editor = candidate;
@@ -493,7 +491,11 @@ export function startServer(args: string[]): void {
         textDocument.version,
       );
       documents.set(textDocument.uri, updated);
-      syncEditorDocument(updated, documentIdentities.get(updated.uri)!);
+      const identity = documentIdentities.get(updated.uri)!;
+      // Keep the last changed buffer last, even when it is outside the story model.
+      documentIdentities.delete(updated.uri);
+      documentIdentities.set(updated.uri, identity);
+      syncEditorDocument(updated, identity);
     }
   });
 

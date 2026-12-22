@@ -397,6 +397,34 @@ it.each(['boolean number', 'boolean)'])('reports the macro with malformed traili
   expect(checked.stderr).toContain('Invalid macro parameter schema for {caption}');
 });
 
+it('reports invalid schemas when checking Spindle and preserves formatting and foreign-format skips', async () => {
+  const story = join(directory, 'story.tw');
+  writeFileSync(story, '::  Start\n');
+  writeFileSync(join(directory, 'spindle.config.json'), '{"macros":{"caption":{"parameters":["boolean number"]}}}');
+  const formatted = cli('format', 'story.tw');
+  expect(formatted.status, formatted.stderr).toBe(0);
+  expect(readFileSync(story, 'utf8')).toBe(':: Start\n');
+
+  await withMcp(async client => {
+    const args = { path: 'story.tw' };
+    const check = () => client.callTool({ name: 'spindle_check', arguments: args });
+    const invalid = await check();
+    expect(invalid.isError).toBe(true);
+    expect(JSON.stringify(invalid.content)).toContain('Invalid macro parameter schema for {caption}');
+    const format = await client.callTool({ name: 'spindle_format_check', arguments: args });
+    expect(format.isError).toBeFalsy();
+    expect(JSON.stringify(format.content)).toContain('story.tw');
+
+    writeFileSync(story, metadata('SugarCube') + ':: Start\n');
+    const foreign = await check();
+    expect(foreign.isError).toBeFalsy();
+    expect(JSON.stringify(foreign.content)).toContain(skipped);
+    const checked = cli('check', '--format=json', 'story.tw');
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stderr).toContain(skipped);
+  });
+});
+
 it('uses effective imported defaults and both compiler-allocated HTML scripts (#507)', () => {
   const define = (name: string) => `<script id="twine-user-script" type="text/twine-javascript">Story.defineMacro({name:"${name}",render(){return null;}});</script>`;
   writeFileSync(join(directory, 'one.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'

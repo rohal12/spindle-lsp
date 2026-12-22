@@ -7,7 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
-import { batchDiagnosticOptions, computeDiagnostics } from '../plugins/diagnostics.js';
+import { computeDiagnostics, prepareBatchDiagnostics } from '../plugins/diagnostics.js';
 import { buildProjectFormatContext, formatDocument, LEGACY_FORMAT_NOTE } from '../plugins/format.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
@@ -80,7 +80,7 @@ export async function checkProject(
       return { results: [], skipped: skippedFormatNote({ name: workspace.storyFormat, isSpindle: false }) };
     }
     const results: CheckResult[] = [];
-    const diagOptions = batchDiagnosticOptions(workspace, fileContents);
+    const diagOptions = prepareBatchDiagnostics(workspace, fileContents);
 
     for (const filePath of files) {
       const uri = pathToFileURL(filePath).toString();

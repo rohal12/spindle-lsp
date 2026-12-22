@@ -2383,6 +2383,41 @@ describe('Integration: LSP server over stdio', () => {
     });
   });
 
+  it('targets the most recently changed config buffer when two editor URIs share a file', async () => {
+    const configName = 'spindle.config.yaml';
+    const config = 'macros: {}\n';
+    const story = ':: Start\n{unknownMacro}\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw"]}',
+      'story.tw': story,
+      [configName]: config,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const configUri = uriFor(dir, configName);
+    const alias = configUri.replace(/^file:\/\//, 'file://localhost');
+    const diagnostics = (await session.waitForDiagnostics(uri, hasCode('SP100'))).filter(d => d.code === 'SP100');
+    const quickFix = async () => {
+      const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+      });
+      return actions.find(action => action.title === `Add 'unknownMacro' to ${configName}`)?.edit?.changes;
+    };
+    await didOpen(session, alias, config, 'yaml');
+    await didOpen(session, configUri, config, 'yaml');
+    expect(Object.keys(await quickFix() ?? {})).toEqual([configUri]);
+
+    const latest = '# Unsaved alias changes\nmacros:\n  existing:\n    description: Draft\n';
+    await didChangeFull(session, alias, 2, latest);
+    const changes = await quickFix();
+    expect(Object.keys(changes ?? {})).toEqual([alias]);
+    expect(parseYaml(TextDocument.applyEdits(TextDocument.create(alias, 'yaml', 2, latest), changes![alias]))).toEqual({
+      macros: { existing: { description: 'Draft' }, unknownMacro: { description: '' } },
+    });
+    await didClose(session, alias);
+    expect(Object.keys(await quickFix() ?? {})).toEqual([configUri]);
+  });
+
   it.each([undefined, false, true])('negotiates duplicate signature labels, labelOffsetSupport=%s (#417)', async labelOffsetSupport => {
     const dir = makeTempWorkspace({
       'story.tw': ':: Start\n{sample 1 2}\n',
