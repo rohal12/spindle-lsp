@@ -71,7 +71,10 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     }
   }
   for (const { name } of widgets) {
-    if (!workspace.getEffectiveMacro(name)) widgetCounts.set(name.toLowerCase(), name.toLowerCase() === 'link' ? bracketLinkCount : 0);
+    if (!workspace.getEffectiveMacro(name)) {
+      const key = name.toLowerCase();
+      widgetCounts.set(key, workspace.widgets.importedUsageCount(key) + (key === 'link' ? bracketLinkCount : 0));
+    }
   }
   // Aggregate once for all widget lenses, using the tooling's invocation attribution.
   if (widgetCounts.size > 0) {

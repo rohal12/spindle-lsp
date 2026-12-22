@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { createRequire as createCompilerRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { CompileOptions, FileCacheEntry, Passage, TweeTsConfig } from '@rohal12/twee-ts';
+import type { CompileOptions, FileCacheEntry, Passage, ReadonlyPassage, TweeTsConfig } from '@rohal12/twee-ts';
 import { isRegularFile } from './regular-files.js';
 
 const requireCompiler = createCompilerRequire(import.meta.url);
@@ -28,6 +28,7 @@ export interface CompilerProject {
   tagAliases?: TagAliases;
   startPassage?: string;
   twee2Compat?: boolean;
+  trim?: boolean;
   format?: { name: string; isTwine2: boolean; version?: string };
 }
 
@@ -52,7 +53,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
   const config = loadConfigFile(file);
   const project: CompilerProject = {
     root, inputs: config.sources ?? [], tagAliases: config.tagAliases,
-    startPassage: config.startPassage || undefined, twee2Compat: config.twee2Compat,
+    startPassage: config.startPassage || undefined, twee2Compat: config.twee2Compat, trim: config.trim,
   };
   if (config.sources) {
     const cache = new Map<string, FileCacheEntry>();
@@ -68,11 +69,18 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     // Reuse parsed inputs so no source or media payload has to be read again.
     const story = files.length === result.stats.files.length ? result.story
       : (await compileIncremental({ ...options, sources: files.map(file => file.path) }, cache)).story;
+    const html = /\.html?$/i;
+    // When the same spelling is reached twice, the compiler's result keeps
+    // the loaded file but its incremental cache may discard the parsed entry.
+    // Replay just the missing imports using the compiler's selected paths.
+    const missingImports = files.map(file => file.path).filter(path => html.test(path) && !cache.has(path));
+    const recovered = new Map<string, FileCacheEntry>();
+    const recovery = missingImports.length > 0
+      ? await compileIncremental({ ...options, sources: missingImports, exclude: undefined }, recovered) : undefined;
     const sources = new Map<string, 'story' | 'script'>();
     const sourcePaths = new Map<string, string>();
     const htmlSources = new Map<string, FileCacheEntry['passages']>();
     const htmlCache = new Map<string, FileCacheEntry>();
-    const html = /\.html?$/i;
     const recordFormatError = (path: string, message: string) => {
       project.formatError ??= new Error(`Cannot determine the story format: ${resolve(path)}: ${message}`);
     };
@@ -81,7 +89,8 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       if (isTweeFile(path)) sources.set(identity, 'story');
       else if (isCompilerScript(path)) sources.set(identity, 'script');
       if (!html.test(path)) continue;
-      const entry = cache.get(path);
+      const entry = cache.get(path) ?? recovered.get(path);
+      if (!entry) recordFormatError(path, 'The selected import could not be loaded.');
       const error = entry?.diagnostics.find(diagnostic => diagnostic.level === 'error');
       if (error) recordFormatError(path, error.message);
       if (entry?.passages.length) {
@@ -91,12 +100,9 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     }
     // The compiler allocates names for media, including collisions with
     // authored passages. Retain the destinations without retaining payloads.
-    project.media = story.passages.flatMap(passage => {
-      if (passage.source || !passage.tags.some(tag => /^Twine\.(image|audio|video|vtt)$/.test(tag))) return [];
-      return [{ name: passage.name, tags: [...passage.tags] }];
-    });
+    project.media = mediaDestinations(story.passages);
     project.compilerOwnedNames = new Set(story.passages.filter(passage => !passage.source).map(passage => passage.name));
-    for (const { level, file, line, message } of result.diagnostics) {
+    for (const { level, file, line, message } of [...result.diagnostics, ...(recovery?.diagnostics ?? [])]) {
       if (level !== 'error' || !file || line !== undefined) continue;
       const identity = sourceIdentity(file);
       if (identity === output) continue;
@@ -122,6 +128,29 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     project.formatDirs = format ? [...dirs, dirname(format.filename)] : dirs;
   }
   return project;
+}
+
+function mediaDestinations(passages: readonly ReadonlyPassage[]) {
+  return passages.filter(passage => !passage.source && passage.tags.some(tag => /^Twine\.(image|audio|video|vtt)$/.test(tag)))
+    .map(({ name, tags }) => ({ name, tags: [...tags] }));
+}
+
+/** Replay the current sources and proposed edits with the compiler's name allocator. */
+export async function movedMediaDestination(
+  project: CompilerProject, before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>,
+): Promise<string | undefined> {
+  const { compileIncremental } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  const cache = new Map<string, FileCacheEntry>();
+  const compile = (overrides: ReadonlyMap<string, string>) => compileIncremental({
+    outputMode: 'twee3', twee2Compat: project.twee2Compat, trim: project.trim, tagAliases: project.tagAliases,
+    sources: [...(project.sourcePaths ?? [])].map(([identity, filename]) => {
+      const content = overrides.get(identity) ?? before.get(identity);
+      return content === undefined ? filename : { filename, content };
+    }),
+  }, cache, new Set());
+  const current = mediaDestinations((await compile(before)).story.passages);
+  const renamed = mediaDestinations((await compile(after)).story.passages);
+  return current.find((passage, index) => passage.name !== renamed[index]?.name)?.name;
 }
 
 /** Ask the compiler which HTML code inputs have generated names. The cache

@@ -1,4 +1,4 @@
-import type { Passage } from '../types.js';
+import type { Passage, Position } from '../types.js';
 import { legacyPassageHeader, parseCompilerTwee, parsePassageHeader } from '../parsing/passage-parser.js';
 import { splitLines } from '../text.js';
 import { compareSourceUris } from './source-order.js';
@@ -134,6 +134,15 @@ export class PassageIndex {
       }
     }
     return undefined;
+  }
+
+  /** Return the indexed header when the cursor is within its authored name. */
+  nameAt(uri: string, position: Position): Passage | undefined {
+    const passage = this.getPassageAt(uri, position.line);
+    if (!passage) return undefined;
+    const { start, end } = passage.nameRange;
+    return position.line === start.line && position.character >= start.character &&
+      position.character <= end.character ? passage : undefined;
   }
 
   /** Get all passages in a specific document. */

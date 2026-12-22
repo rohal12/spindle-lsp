@@ -19,11 +19,11 @@ export interface ParsedPassageHeader {
 }
 
 /** Encode a name only when the compiler reads back exactly that identity. */
-export function encodePassageName(name: string): string | undefined {
+export function encodePassageName(name: string, twee2Compat = false): string | undefined {
   if (!name || /[\r\n]/.test(name)) return undefined;
   const encoded = name.replace(/[[\]{}\\]/g, '\\$&');
-  const parsed = parseCompilerTwee(`:: ${encoded}`);
-  return parsed.passages.length === 1 && parsed.passages[0].name === name
+  const parsed = parseCompilerTwee(`:: ${encoded}`, twee2Compat);
+  return parsed.passages.length === 1 && parsed.passages[0].name === name && parsed.passages[0].metadata === undefined
     && !parsed.diagnostics.some(d => d.level === 'error') ? encoded : undefined;
 }
 

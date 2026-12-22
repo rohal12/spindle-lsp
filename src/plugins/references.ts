@@ -1,10 +1,8 @@
-import { splitLines } from '../core/text.js';
 import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { documentMacroHeads, macroHeadAt } from '../core/markup/macro-heads.js';
 import { documentRefsNamed, passageRefAt, type PassageRef } from '../core/markup/passage-refs.js';
-import { parsePassageHeader } from '../core/parsing/passage-parser.js';
 
 // ---------------------------------------------------------------------------
 // Core references function (no LSP dependency)
@@ -31,21 +29,8 @@ export function findReferences(
   workspace: WorkspaceModel,
   includeDeclaration: boolean,
 ): ReferenceLocation[] {
-  const text = workspace.documents.getText(uri);
-  if (text === undefined || !workspace.hasPassages(uri)) return [];
-
-  const lines = splitLines(text);
-  if (position.line >= lines.length) return [];
-  const line = lines[position.line];
-
-  // --- Passage header ---
-  const header = parsePassageHeader(line, position.line);
-  if (header) {
-    const { start, end } = header.nameRange;
-    if (position.character >= start.character && position.character <= end.character) {
-      return findPassageReferences(header.name, workspace, includeDeclaration);
-    }
-  }
+  const header = workspace.passages.nameAt(uri, position);
+  if (header) return findPassageReferences(header.name, workspace, includeDeclaration);
 
   // --- $variable / %transient ---
   const variable = variableAt(uri, position, workspace);
@@ -216,7 +201,7 @@ export function findWidgetReferences(
   // included, and its {/widgetName} closing tags when the name takes a body
   const lowerName = widgetName.toLowerCase();
   const isBlock = workspace.isContainer(widgetName);
-  const implicitPassages = lowerName === 'link' ? new Set(workspace.passages.getEffectivePassages()) : undefined;
+  const implicitPassages = lowerName === 'link' ? new Set(workspace.getEffectiveAuthoredPassages()) : undefined;
 
   const calls = workspace.documents.getUris().flatMap(uri => {
     const doc = workspace.markup.get(uri);

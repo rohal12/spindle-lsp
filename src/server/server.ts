@@ -273,8 +273,13 @@ export function startServer(args: string[]): void {
     const root = realProjectRoot;
     const outsideProject = (path: string) => !isWithin(path, root);
     const inputs = [...compilerInputs];
-    const extraFiles = [...(compilerPaths?.keys() ?? [])]
-      .filter(path => outsideProject(path) && !inputs.some(input => isWithin(path, input) && outsideProject(input)));
+    const extraFiles = [...(compilerPaths?.keys() ?? [])].filter(path => {
+      if (inputs.includes(path)) return false;
+      // Watch physical targets whose suffix is outside the applicable source globs.
+      if (!outsideProject(path)) return !isTweeFile(path) && !isMacroSource(path);
+      return (!isTweeFile(path) && !isCompilerScript(path))
+        || !inputs.some(input => outsideProject(input) && isWithin(path, input));
+    });
     const watcher = (path: string, pattern: string): FileSystemWatcher => ({
       globPattern: { baseUri: fsPathToUri(dirname(path)), pattern },
     });

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import {
   builtinMacros,
   effectiveWidgetDefinitions,
@@ -73,6 +74,8 @@ import { ClosingTagEdits } from './closing-tags.js';
  */
 export interface DiagnosticOptions {
   maxLineLength?: number;
+  /** Batch checks publish diagnostics only for selected documents. */
+  importedDeclarationOwner?: string;
 }
 
 export function computeDiagnostics(uri: string, workspace: WorkspaceModel, options?: DiagnosticOptions): SpindleDiagnostic[] {
@@ -89,7 +92,6 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   if (!doc) return [];
 
   const diagnostics = [...tweeDiagnostics(doc, workspace.usesTwee2(uri))];
-  if (doc.passages.length === 0) return diagnostics;
   // A failure in one check still lets the others report. Append outside the
   // guard, without passing an unbounded batch as function arguments.
   const attempt = (check: () => SpindleDiagnostic[]) => {
@@ -103,6 +105,10 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   };
 
   const story = storyReport(workspace);
+  const importedOwner = options?.importedDeclarationOwner ?? story.diagnosticOwner;
+  attempt(() => declarationDiagnostics(doc, workspace, importedOwner));
+  if (doc.passages.length === 0) return diagnostics;
+
   for (const diagnostic of story.metadata.get(doc) ?? []) diagnostics.push(diagnostic);
   const { effective, destinations, getPassageNames } = story;
   const parentReports: ParentReports = new Map();
@@ -121,7 +127,7 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
     const passage = doc.passageAt(diagnostic.range.start);
     return passage !== undefined && effective.has(passage.passage);
   }));
-  attempt(() => unusedWidgetDiagnostics(doc, story));
+  attempt(() => unusedWidgetDiagnostics(doc, story, workspace));
   if (options?.maxLineLength) {
     const maxLength = options.maxLineLength;
     attempt(() => lineLengthDiagnostics(doc, maxLength));
@@ -176,8 +182,6 @@ interface StoryReport {
   readonly destinations: ReadonlyMap<string, Passage>;
   readonly getPassageNames: () => ReadonlySet<string>;
   readonly diagnosticOwner: string | undefined;
-  readonly storyVariables: Passage | undefined;
-  readonly storyTransients: Passage | undefined;
   /** Compiler errors on every source StoryData, plus effective entry errors. */
   readonly metadata: ReadonlyMap<DocumentMarkup, SpindleDiagnostic[]>;
   /** Compiler-effective runtime passages, in their original story slots. */
@@ -192,8 +196,6 @@ interface StoryReport {
   readonly widgets: ReadonlyMap<string, DefinedWidget>;
   readonly widgetList: readonly DefinedWidget[];
   readonly widgetNamesByPassage: ReadonlyMap<Passage, readonly string[]>;
-  /** The lower-case names of the macros the story invokes. */
-  readonly invoked: ReadonlySet<string>;
   /** What StoryVariables declares; undefined while the story has no such passage. */
   readonly variables: ReadonlyMap<string, FieldSchema | undefined> | undefined;
   /** What StoryTransients declares; undefined while the story has no such passage. */
@@ -280,22 +282,12 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   const widgets = new Map(effectiveWidgetDefinitions([...sources.keys()]).map(definition => [
     definition.name.toLowerCase(), { definition, passage: sources.get(definition)! },
   ]));
-  const invoked = new Set<string>();
-  for (const passage of passages) {
-    if (!passage.isMarkup) continue;
-    if (passage.bracketLinks.length > 0) invoked.add('link');
-    for (const token of passage.invocations) {
-      invoked.add(token.name.toLowerCase());
-    }
-  }
-
   return {
     effective,
     destinations,
     getPassageNames: () => passageNames ??= new Set(namedDestinations.map(passage => passage.name)),
-    diagnosticOwner: missingStoryVariablesOwner(workspace),
-    storyVariables: workspace.getVariableDeclarationPassage('StoryVariables'),
-    storyTransients: workspace.getVariableDeclarationPassage('StoryTransients'),
+    diagnosticOwner: missingStoryVariablesOwner(workspace)
+      ?? workspace.documents.getUris().find(uri => !workspace.isMacroSource(uri)),
     metadata: storyDataDiagnostics(documents, workspace),
     passages,
     macros,
@@ -306,7 +298,6 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     widgets,
     widgetList,
     widgetNamesByPassage,
-    invoked,
     variables: declarationsOf(workspace, 'StoryVariables'),
     transients: declarationsOf(workspace, 'StoryTransients'),
     variableDiagnostics: new Map(),
@@ -550,18 +541,25 @@ function storyVariablesDiagnostics(uri: string, doc: DocumentMarkup, story: Stor
       diagnostics.push(diagnostic);
     }
   }
+  return diagnostics;
+}
 
-  // SP207: lines Spindle cannot read as declarations
-  const storyVars = story.storyVariables;
-  if (storyVars?.uri === uri) {
-    for (const invalid of workspace.variables.getInvalidDeclarations()) {
-      diagnostics.push(makeDiag(invalid.range, DiagnosticCode.InvalidDeclaration, `${invalid.message} ${WILL_NOT_START}`));
-    }
-  }
-  const storyTransients = story.storyTransients;
-  if (storyTransients?.uri === uri) {
-    for (const invalid of workspace.variables.getInvalidTransientDeclarations()) {
-      diagnostics.push(makeDiag(invalid.range, DiagnosticCode.InvalidDeclaration, `${invalid.message} ${WILL_NOT_START}`));
+function declarationDiagnostics(doc: DocumentMarkup, workspace: WorkspaceModel, importedOwner: string | undefined): SpindleDiagnostic[] {
+  const diagnostics: SpindleDiagnostic[] = [];
+  // Imported bodies have synthetic offsets. Anchor their errors on the
+  // selected authored owner and identify the export in the message.
+  const origin = { line: 0, character: 0 };
+  const anchor = doc.passages[0]?.passage.headerEnd ?? { start: origin, end: origin };
+  for (const name of ['StoryVariables', 'StoryTransients'] as const) {
+    const authored = workspace.getVariableDeclarationPassage(name);
+    const imported = !authored && doc.uri === importedOwner ? workspace.getEffectiveImportedPassage(name) : undefined;
+    if (authored?.uri !== doc.uri && !imported) continue;
+    const errors = name === 'StoryVariables' ? workspace.variables.getInvalidDeclarations()
+      : workspace.variables.getInvalidTransientDeclarations();
+    for (const error of errors) {
+      const location = imported ? `${name} in ${fileURLToPath(imported.sourceUri)}: ` : '';
+      const range = imported ? anchor : error.range;
+      diagnostics.push(makeDiag(range, DiagnosticCode.InvalidDeclaration, `${location}${error.message} ${WILL_NOT_START}`));
     }
   }
   return diagnostics;
@@ -1121,11 +1119,11 @@ function widgetDiagnostics(passage: PassageMarkup, story: StoryReport, workspace
  * lookup. Invocations from JavaScript-generated markup cannot be seen, hence
  * hint severity.
  */
-function unusedWidgetDiagnostics(doc: DocumentMarkup, story: StoryReport): SpindleDiagnostic[] {
+function unusedWidgetDiagnostics(doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
   for (const { definition, passage } of story.widgetList) {
     if (passage.doc !== doc || story.widgets.get(definition.name.toLowerCase())?.definition !== definition) continue;
-    if (story.invoked.has(definition.name.toLowerCase())) continue;
+    if (workspace.widgets.isInvoked(definition.name)) continue;
     diagnostics.push(makeDiag(
       passage.range(definition.start, definition.end),
       DiagnosticCode.UnusedWidget,
