@@ -1,6 +1,7 @@
 import { writeFormattedFile } from '../core/workspace/regular-files.js';
 import { pathToFileURL } from 'node:url';
 import { resolveInputTargets, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
+import { formattingSourcePath, type CompilerProject } from '../core/workspace/compiler-project.js';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -33,8 +34,8 @@ function filterBySeverity(
 }
 
 /** Read the batch atomically before analysis; the SDK reports thrown I/O errors as tool errors. */
-function readFiles(files: string[]): Map<string, string> {
-  return new Map([...readFileContents(files)].map(([path, text]) => [pathToFileURL(path).toString(), text]));
+function readFiles(files: string[], compilerProject?: CompilerProject): Map<string, string> {
+  return new Map([...readFileContents(files, compilerProject)].map(([path, text]) => [pathToFileURL(path).toString(), text]));
 }
 
 /** A diagnostic as returned by the `spindle_check` tool. */
@@ -72,7 +73,7 @@ export async function checkProject(
   const files = [...selected.keys()];
   if (files.length === 0) return { results: [] };
 
-  const fileContents = readFiles(files);
+  const fileContents = readFiles(files, project.compilerProject);
   const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd, { selectedPaths: selected, project });
 
   try {
@@ -190,8 +191,10 @@ async function visitFormattedFiles(
     if (legacyFiles.has(filePath)) continue;
     const text = contents.get(pathToFileURL(filePath).toString());
     if (text === undefined) continue;
+    const selectedPath = selected.get(filePath)!;
     try {
-      visit(filePath, text, await formatDocument(text, { filePath, isBlock, tagAliases }), selected.get(filePath)!);
+      const prettierPath = formattingSourcePath(filePath, selectedPath, project.compilerProject);
+      visit(filePath, text, await formatDocument(text, { filePath: prettierPath, isBlock, tagAliases }), selectedPath);
     } catch (error) {
       throw new Error(`${filePath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }

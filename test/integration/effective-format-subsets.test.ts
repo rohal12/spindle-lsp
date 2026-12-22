@@ -208,6 +208,24 @@ it('assigns explicitly selected external and nested sources to the invoking comp
   for (const file of paths) expect(readFileSync(join(project, file), 'utf8')).toBe('::  Start\n');
 });
 
+it('checks an independent project even when the invoking compiler config is invalid (#530)', () => {
+  const broken = join(directory, 'broken');
+  const healthy = join(directory, 'healthy');
+  mkdirSync(broken);
+  mkdirSync(healthy);
+  writeFileSync(join(broken, 'twee-ts.config.json'), '{');
+  writeFileSync(join(broken, 'story.tw'), ':: Start\n');
+  writeFileSync(join(healthy, 'package.json'), '{}');
+  writeFileSync(join(healthy, 'story.tw'), '::  Start\n{unrecognizedMacro}\n');
+  const selected = cliFrom(broken, 'check', '--format=json', '../healthy/story.tw');
+  expect(selected.status, selected.stderr).toBe(0);
+  expect(selected.stdout).toContain('SP100');
+  expect(cliFrom(broken, 'check', 'story.tw').status).toBe(2);
+  const format = cliFrom(broken, 'format', '--check', '../healthy/story.tw');
+  expect(format.status, format.stderr).toBe(1);
+  expect(format.stdout).toContain('healthy/story.tw');
+});
+
 it('scopes implicit batches launched from a subdirectory to the active project (#489)', async () => {
   const src = join(directory, 'src');
   const example = join(directory, 'example');
@@ -266,6 +284,24 @@ it('formats compiler-listed Twee aliases and reports the compiler spelling (#492
   expect(await checkFormatting(undefined, directory)).toMatchObject({ needsFormatting: ['alias.tw', 'ordinary.tw'] });
   expect((await formatFiles(undefined, directory)).formatted).toBe(2);
   expect(readFileSync(target, 'utf8')).toBe(':: Start\n{unknownMacro}\n');
+});
+
+it('matches Prettier overrides against the selected Twee alias (#533)', async () => {
+  const target = join(directory, 'story.txt');
+  const source = ':: JS [script]\nconst x="hello";\n:: Start\n';
+  const expected = "const x = 'hello'\n";
+  symlinkSync('story.txt', join(directory, 'alias.tw'));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["alias.tw"]}');
+  writeFileSync(join(directory, '.prettierrc.json'), '{"overrides":[{"files":"*.tw","options":{"singleQuote":true,"semi":false}}]}');
+  for (const args of [[], ['alias.tw'], ['story.txt']]) {
+    writeFileSync(target, source);
+    const result = cli('format', ...args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(target, 'utf8')).toContain(expected);
+  }
+  writeFileSync(target, source);
+  expect((await formatFiles('alias.tw', directory)).formatted).toBe(1);
+  expect(readFileSync(target, 'utf8')).toContain(expected);
 });
 
 it('uses the effective compiler StoryData in mixed Twee and HTML sources (#493)', async () => {
@@ -375,6 +411,57 @@ it.each([false, true])('reports an omitted imported start with compiler override
     expect(result.isError).toBeFalsy();
     expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual([
       expect.objectContaining({ file: 'story.tw', code: 'SP004', message }),
+    ]);
+  });
+});
+
+it('validates only effective imported HTML markup, including HTML-only stories (#529)', async () => {
+  const config = join(directory, 'twee-ts.config.json');
+  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Chapter\n[[Start]]\n:: Start\nReady\n');
+  writeFileSync(join(directory, 'base.html'), '\uFEFF<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + '<tw-passagedata pid="1" name="Start">{unrecognizedMacro} [[Unwritten]]</tw-passagedata>'
+    + '<tw-passagedata pid="2" name="StoryVariables"></tw-passagedata></tw-storydata>', 'utf16le');
+  for (const sources of [['story.tw', 'base.html'], ['base.html']]) {
+    writeFileSync(config, JSON.stringify({ sources }));
+    const result = cli('check', '--format=json');
+    expect(result.status, result.stderr).toBe(0);
+    const [{ diagnostics }] = JSON.parse(result.stdout).files;
+    expect(diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'SP100', message: expect.stringMatching(/Start in .*base\.html: .*unrecognizedMacro/) }),
+      expect.objectContaining({ code: 'SP300', message: expect.stringMatching(/Start in .*base\.html: .*Unwritten/) }),
+    ]));
+  }
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: {} });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'SP300', file: 'base.html' }),
+    ]));
+  });
+  writeFileSync(config, '{"sources":["base.html","story.tw"]}');
+  const replaced = cli('check', '--format=json');
+  expect(replaced.status, replaced.stdout).toBe(0);
+});
+
+it('reports an invalid configured entry in either side of a selected batch (#534)', async () => {
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","entry.tw"],"startPassage":"Lobby"}');
+  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Start\n');
+  writeFileSync(join(directory, 'entry.tw'), ':: Lobby [Twine.private]\n');
+  for (const file of [undefined, 'story.tw', 'entry.tw']) {
+    const result = cli('check', '--format=json', ...(file ? [file] : []));
+    expect(result.status, result.stderr).toBe(1);
+    const reports = JSON.parse(result.stdout).files;
+    expect(reports).toEqual([expect.objectContaining({
+      uri: pathToFileURL(join(directory, file ?? 'entry.tw')).href,
+      diagnostics: [expect.objectContaining({ code: 'SP004', message: file === 'story.tw'
+        ? expect.stringMatching(/entry\.tw: .*Lobby/) : expect.stringContaining('Lobby') })],
+    })]);
+  }
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'story.tw' } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual([
+      expect.objectContaining({ code: 'SP004', file: 'story.tw', message: expect.stringMatching(/entry\.tw: .*Lobby/) }),
     ]);
   });
 });

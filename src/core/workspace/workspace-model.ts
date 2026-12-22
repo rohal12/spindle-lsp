@@ -24,7 +24,7 @@ import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
-import { movedMediaDestination, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
+import { allocateMediaDestinations, formattingSourcePath, isCompilerHtmlSource, mediaStoryKey, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
 import { effectiveStorySources, type ImportedPassage, type StoryPassage, type StorySource } from './story-sources.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
@@ -113,7 +113,11 @@ export class WorkspaceModel extends EventEmitter {
   private compilerProject?: CompilerProject;
   private compilerSources?: ReadonlyMap<string, 'story' | 'script'>;
   get compilerStart(): string | undefined { return this.compilerProject?.startPassage; }
-  get compilerMedia(): NonNullable<CompilerProject['media']> { return this.compilerProject?.media ?? []; }
+  private liveMedia?: NonNullable<CompilerProject['media']>;
+  private mediaDirty = true;
+  private mediaKey?: string;
+  private mediaRefresh?: Promise<void>;
+  get compilerMedia(): NonNullable<CompilerProject['media']> { return this.liveMedia ?? this.compilerProject?.media ?? []; }
   private importedSources = new Map<string, FileCacheEntry['passages']>();
   private storySources?: { ordered: StorySource[]; passages: Map<string, StoryPassage> };
   private _tagAliases?: TagAliases;
@@ -227,6 +231,10 @@ export class WorkspaceModel extends EventEmitter {
     this._tagAliases = aliases;
     this.compilerProject = project;
     this.storySources = undefined;
+    this.liveMedia = undefined;
+    this.mediaDirty = true;
+    this.mediaKey = undefined;
+    this.mediaRefresh = undefined;
     this.importedSources = new Map([...(project?.htmlSources ?? [])].map(([path, passages]) => [pathToFileURL(path).href, passages]));
     this.compilerSources = project?.sources
       && new Map([...project.sources].map(([path, kind]) => [pathToFileURL(path).href, kind]));
@@ -269,6 +277,7 @@ export class WorkspaceModel extends EventEmitter {
     const disk = this.diskUri(uri);
     const kind = this.compilerSources?.get(disk);
     if (kind) return kind === 'script';
+    if (this.isCompilerHtmlSource(uri)) return false;
     const selected = this.sourcePaths?.get(uri);
     if (selected) return isMacroSource(selected);
     return !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
@@ -278,6 +287,18 @@ export class WorkspaceModel extends EventEmitter {
     return this.compilerSources?.get(this.diskUri(uri)) === 'story';
   }
 
+  isCompilerHtmlSource(uri: string): boolean {
+    const disk = this.diskUri(uri);
+    return !!this.compilerProject?.sourcePaths && disk.startsWith('file:')
+      && isCompilerHtmlSource(this.compilerProject, fileURLToPath(disk));
+  }
+
+  formattingPath(uri: string): string {
+    const disk = this.diskUri(uri);
+    if (!uri.startsWith('file:') || !disk.startsWith('file:')) return uri;
+    return formattingSourcePath(fileURLToPath(disk), fileURLToPath(uri), this.compilerProject);
+  }
+
   usesTwee2(uri: string): boolean {
     const disk = this.diskUri(uri);
     const path = disk.startsWith('file:') ? fileURLToPath(disk) : disk;
@@ -285,21 +306,57 @@ export class WorkspaceModel extends EventEmitter {
     return usesTwee2(selected, this.compilerProject);
   }
 
+  /** Share one allocation between diagnostics and requests for this revision. */
+  refreshMediaDestinations(): Promise<void> | undefined {
+    const project = this.compilerProject;
+    if (!project?.media?.length || !this.mediaDirty) return this.mediaRefresh;
+    this.mediaDirty = false;
+    const contents = this.compilerStoryContents();
+    const key = mediaStoryKey(project, contents);
+    if (key === this.mediaKey) return this.mediaRefresh;
+    this.mediaKey = key;
+    const diskKey = mediaStoryKey(project, new Map());
+    if (key === diskKey) {
+      this.mediaRefresh = undefined;
+      this.updateMediaDestinations(project.media);
+      return;
+    }
+    const request = allocateMediaDestinations(project, contents).then(media => {
+      if (request === this.mediaRefresh) this.updateMediaDestinations(media);
+    }, error => {
+      if (request === this.mediaRefresh) {
+        this.updateMediaDestinations(project.media!);
+        console.error('[spindle-lsp] Could not update generated media destinations:', error);
+      }
+    }).then(() => {
+      if (request === this.mediaRefresh) this.mediaRefresh = undefined;
+      return this.refreshMediaDestinations();
+    });
+    return this.mediaRefresh = request;
+  }
+
+  private updateMediaDestinations(media: NonNullable<CompilerProject['media']>): void {
+    if (media === this.compilerMedia) return;
+    this.liveMedia = media;
+    this._markup.invalidate();
+  }
+
   async movedMediaDestination(renamed: ReadonlyMap<string, string>): Promise<string | undefined> {
     const project = this.compilerProject;
     if (!project?.media?.length) return undefined;
-    const current = new Map<string, string>();
-    const after = new Map<string, string>();
+    const current = this.compilerMedia;
+    const after = await allocateMediaDestinations(project, this.compilerStoryContents(renamed));
+    return current.find((passage, index) => passage.name !== after[index]?.name)?.name;
+  }
+
+  private compilerStoryContents(overrides?: ReadonlyMap<string, string>): Map<string, string> {
+    const contents = new Map<string, string>();
     for (const uri of this.documents.getUris()) {
+      if (!this.isCompilerStorySource(uri)) continue;
       const disk = this.diskUri(uri);
-      if (!disk.startsWith('file:')) continue;
-      const path = fileURLToPath(disk);
-      if (project.sources?.get(path) !== 'story') continue;
-      current.set(path, this.documents.getText(uri)!);
-      const text = renamed.get(uri);
-      if (text !== undefined) after.set(path, text);
+      contents.set(fileURLToPath(disk), overrides?.get(uri) ?? this.documents.getText(uri)!);
     }
-    return after.size ? movedMediaDestination(project, current, after) : undefined;
+    return contents;
   }
 
   /** Return imported metadata only when its source follows the live authored StoryData. */
@@ -320,7 +377,7 @@ export class WorkspaceModel extends EventEmitter {
 
   hasPassageName(name: string): boolean {
     return this.passages.getPassage(name) !== undefined || this.getEffectiveImportedPassage(name) !== undefined
-      || (this.compilerProject?.compilerOwnedNames?.has(name) ?? false);
+      || (this.compilerProject?.compilerOwnedNames?.has(name) ?? false) || this.compilerMedia.some(passage => passage.name === name);
   }
 
   getEffectiveAuthoredPassages(): Passage[] {
@@ -395,6 +452,7 @@ export class WorkspaceModel extends EventEmitter {
   /** Remove local indices immediately and schedule cross-document analysis. */
   private handleDocumentClose(uri: string): void {
     this.storySources = undefined;
+    this.mediaDirty ||= this.isCompilerStorySource(uri);
     this.passages.remove(uri);
     this._variables.removeDocument(uri);
     this.analysisPending = true;
@@ -413,8 +471,9 @@ export class WorkspaceModel extends EventEmitter {
 
   private rebuildPassages(uri: string): void {
     this.storySources = undefined;
+    this.mediaDirty ||= this.isCompilerStorySource(uri);
     const text = this.documents.getText(uri);
-    if (text !== undefined && !this.isMacroSource(uri)) {
+    if (text !== undefined && !this.isMacroSource(uri) && !this.isCompilerHtmlSource(uri)) {
       this.passages.rebuild(uri, text, this.tagAliases, this.usesTwee2(uri));
     } else {
       this.passages.remove(uri);

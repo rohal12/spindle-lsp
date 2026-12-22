@@ -76,12 +76,14 @@ export interface DiagnosticOptions {
   maxLineLength?: number;
   /** Where to publish project diagnostics that have no editable source location. */
   projectDiagnosticOwner?: string;
+  selectedDocuments?: ReadonlyMap<string, string>;
 }
 
 export function prepareBatchDiagnostics(workspace: WorkspaceModel, selected: ReadonlyMap<string, string>): DiagnosticOptions {
   const errors = workspace.macros.configuredSchemaErrors();
   if (errors.length) throw new Error(errors.join('\n'));
   return {
+    selectedDocuments: selected,
     projectDiagnosticOwner: workspace.passages.getDocumentUris().find(uri => selected.has(uri))
       ?? [...selected.keys()].find(uri => !workspace.isMacroSource(uri)),
   };
@@ -100,7 +102,7 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   const doc = workspace.markup.get(uri);
   if (!doc) return [];
 
-  const diagnostics = [...tweeDiagnostics(doc, workspace.usesTwee2(uri))];
+  const diagnostics = workspace.isCompilerHtmlSource(uri) ? [] : [...tweeDiagnostics(doc, workspace.usesTwee2(uri))];
   // A failure in one check still lets the others report. Append outside the
   // guard, without passing an unbounded batch as function arguments.
   const attempt = (check: () => SpindleDiagnostic[]) => {
@@ -116,10 +118,22 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   const story = storyReport(workspace);
   const projectOwner = options?.projectDiagnosticOwner;
   attempt(() => declarationDiagnostics(doc, workspace, projectOwner ?? story.diagnosticOwner));
+  if (uri === (projectOwner ?? story.diagnosticOwner)) {
+    const anchor = documentAnchor(doc);
+    for (const imported of story.importedMarkup) {
+      diagnostics.push(makeDiag(anchor, imported.code, imported.message));
+    }
+  }
   if (uri === (projectOwner ?? story.metadata.entryFallbackOwner)) {
     const range = doc.passages[0]?.passage.nameRange ?? documentAnchor(doc);
     for (const message of story.metadata.entryFallback) {
       diagnostics.push(makeDiag(range, DiagnosticCode.MissingEntryPassage, message));
+    }
+    const entry = story.metadata.configuredEntry;
+    if (entry && options?.selectedDocuments && !options.selectedDocuments.has(entry.uri)) {
+      for (const message of entry.messages) {
+        diagnostics.push(makeDiag(range, DiagnosticCode.MissingEntryPassage, `In ${fileURLToPath(entry.uri)}: ${message}`));
+      }
     }
   }
   if (doc.passages.length === 0) return diagnostics;
@@ -207,6 +221,7 @@ interface StoryReport {
   readonly toolingChildren: ReadonlySet<string>;
   /** `validateStoryMarkup`'s diagnostics, by the passage they are in. */
   readonly markup: ReadonlyMap<PassageMarkup, MarkupDiagnostic[]>;
+  readonly importedMarkup: readonly { code: DiagnosticCodeValue; message: string }[];
   /** The effective closed widgets, selected in runtime phase order by tooling. */
   readonly widgets: ReadonlyMap<string, DefinedWidget>;
   readonly widgetList: readonly DefinedWidget[];
@@ -240,12 +255,6 @@ function storyReport(workspace: WorkspaceModel): StoryReport {
 }
 
 function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceModel): StoryReport {
-  const toolingMacros = documents[0]?.context.macros ?? workspace.macros.toolingMacros();
-  const macros = toolingMacros.map((macro) => {
-    const storeVar = workspace.getEffectiveMacro(macro.name)?.storeVar;
-    return storeVar ? { ...macro, storeVar } : macro;
-  });
-
   const markups = new Map<Passage, PassageMarkup>();
   for (const doc of documents) {
     for (const passage of doc.passages) {
@@ -258,35 +267,52 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   let passageNames: ReadonlySet<string> | undefined;
   const passages = [...effective]
     .filter(isRuntimePassage).flatMap(passage => markups.get(passage) ?? []);
+  const imported = new Map([...workspace.effectiveImportedMarkup()].map(({ passage, markup }) => [markup, passage]));
+  const storyMarkup = workspace.getEffectiveStoryMarkup(markups);
+  const validationPassages = storyMarkup.filter(({ passage }) => isRuntimePassage(passage));
+  const toolingMacros = (documents[0] ?? storyMarkup[0]?.doc)?.context.macros ?? workspace.macros.toolingMacros();
+  const macros = toolingMacros.map((macro) => {
+    const storeVar = workspace.getEffectiveMacro(macro.name)?.storeVar;
+    return storeVar ? { ...macro, storeVar } : macro;
+  });
 
   // validateStoryMarkup hands back the `data-source-file` it was given: the index of the passage
   const markup = new Map<PassageMarkup, MarkupDiagnostic[]>();
+  const importedMarkup: { code: DiagnosticCodeValue; message: string }[] = [];
   // Configured positional annotations feed navigation; argumentDiagnostics
   // already checks their schema. Keep the runtime signature here so the
   // inferred roles do not add a second missing-destination warning.
   const validationMacros = toolingMacros.map(macro => workspace.macros.hasConfiguredParameters(macro.name) && !workspace.widgets.getEffectiveWidget(macro.name)
     ? { ...macro, widget: undefined } : macro);
   const found = validateStoryMarkup(
-    [...passages.map((passage, index) => ({
+    [...validationPassages.map((passage, index) => ({
       name: passage.passage.name,
       content: passage.content,
       tags: passage.passage.tags,
       metadata: { 'data-source-file': String(index) },
-    })), ...namedDestinations.filter(passage => !('uri' in passage))
+    })), ...namedDestinations.filter(passage => !('uri' in passage) && !('sourceUri' in passage))
       .map(({ name, tags }) => ({ name, tags, content: '' }))],
     validationMacros,
     // Every malformed tag and pairing error, and the checks of the markup around them
     { tolerant: true },
   );
   for (const diagnostic of found) {
-    const passage = passages[Number(diagnostic.file)];
+    const passage = validationPassages[Number(diagnostic.file)];
     if (!passage) continue;
+    const html = imported.get(passage);
+    if (html) {
+      importedMarkup.push({
+        code: markupCode(passage, diagnostic, workspace),
+        message: `${html.name} in ${fileURLToPath(html.sourceUri)}: ${diagnostic.message}`,
+      });
+      continue;
+    }
     const list = markup.get(passage);
     if (list) list.push(diagnostic);
     else markup.set(passage, [diagnostic]);
   }
 
-  const sources = widgetSources(workspace.getEffectiveStoryMarkup(markups), macros);
+  const sources = widgetSources(storyMarkup, macros);
   const widgetList = [...sources].map(([definition, passage]) => ({ definition, passage }));
   const widgetNamesByPassage = new Map<Passage, string[]>();
   for (const { definition, passage } of widgetList) {
@@ -310,6 +336,7 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
       .filter(macro => macro.source === 'user')
       .flatMap(macro => macro.subMacros.map(name => name.toLowerCase()))),
     markup,
+    importedMarkup,
     widgets,
     widgetList,
     widgetNamesByPassage,
@@ -323,7 +350,10 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
 function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: WorkspaceModel) {
   const located = new Map<DocumentMarkup, SpindleDiagnostic[]>();
   const entryFallback: string[] = [];
-  const report = { located, entryFallback, entryFallbackOwner: documents[0]?.uri };
+  const report = {
+    located, entryFallback, entryFallbackOwner: documents[0]?.uri,
+    configuredEntry: undefined as { uri: string; messages: string[] } | undefined,
+  };
   const data = workspace.getEffectiveAuthoredPassage('StoryData');
   const implicit = workspace.getEffectiveAuthoredPassage('Start') ?? workspace.getEffectiveImportedPassage('Start');
   const imported = workspace.getEffectiveImportedPassage('StoryData');
@@ -381,6 +411,9 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
       const list = located.get(markup.doc) ?? [];
       list.push(...diagnostics.map(d => makeDiag(markup.passage.nameRange, DiagnosticCode.MissingEntryPassage, d.message)));
       located.set(markup.doc, list);
+      if (configured && diagnostics.length) {
+        report.configuredEntry = { uri: markup.doc.uri, messages: diagnostics.map(d => d.message) };
+      }
     } else {
       const origin = importedEntry ?? imported;
       const context = origin ? `In ${fileURLToPath(origin.sourceUri)}: ` : '';
@@ -428,6 +461,14 @@ const MARKUP_CODES: Record<MarkupDiagnosticCode, DiagnosticCodeValue> = {
 
 const closingTagEdits = new WeakMap<DocumentMarkup, ClosingTagEdits>();
 
+function markupCode(passage: PassageMarkup, found: MarkupDiagnostic, workspace: WorkspaceModel): DiagnosticCodeValue {
+  if (found.code === 'unclosed-block' || found.code === 'mismatched-closer' || found.code === 'stray-closer') {
+    if (passage.content[found.start] === '<') return DiagnosticCode.MalformedElement;
+    if (found.code === 'stray-closer' && !workspace.isContainer(text(found.data?.name))) return DiagnosticCode.IllegalClosingTag;
+  }
+  return MARKUP_CODES[found.code];
+}
+
 function markupDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
   const found = story.markup.get(passage) ?? [];
   const tokens = new Map<number, MacroToken>();
@@ -447,7 +488,7 @@ function markupDiagnostics(passage: PassageMarkup, story: StoryReport, workspace
 function fromMarkup(passage: PassageMarkup, found: MarkupDiagnostic, workspace: WorkspaceModel, tokens: ReadonlyMap<number, MacroToken>, closers: ClosingTagEdits): SpindleDiagnostic {
   const range = passage.range(...visibleSpan(passage.content, found.start, found.end));
   const name = text(found.data?.name);
-  let code = MARKUP_CODES[found.code];
+  const code = markupCode(passage, found, workspace);
   let data: DiagnosticData | undefined;
 
   switch (found.code) {
@@ -472,8 +513,6 @@ function fromMarkup(passage: PassageMarkup, found: MarkupDiagnostic, workspace: 
     case 'stray-closer': {
       // `{if}` and `</div>` read alike to the pairing; the tag at the diagnostic tells them apart
       const element = passage.content[found.start] === '<';
-      if (element) code = DiagnosticCode.MalformedElement;
-      else if (found.code === 'stray-closer' && !workspace.isContainer(name)) code = DiagnosticCode.IllegalClosingTag;
       if (found.code === 'unclosed-block') {
         const closer = element ? `</${name}>` : `{/${name}}`;
         data = closers.insertion(passage, found, closer);
@@ -1299,7 +1338,11 @@ export const diagnosticsPlugin: SpindlePlugin = {
       }
     };
 
-    ctx.workspace.on('modelReady', publishAll);
+    ctx.workspace.on('modelReady', () => {
+      const media = ctx.workspace.isSpindleProject() && ctx.workspace.refreshMediaDestinations();
+      if (media) void media.then(publishAll);
+      else publishAll();
+    });
     // modelReady follows coalesced analysis, including story format changes.
     // Publishing on each documentChanged would force that work per keystroke.
     // A document that left the store won't be republished — clear its

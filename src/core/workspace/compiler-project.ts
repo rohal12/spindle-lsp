@@ -22,6 +22,7 @@ export interface CompilerProject {
   generatedHtmlCode?: ReadonlyMap<Passage, string>;
   formatError?: Error;
   media?: readonly { name: string; tags: string[] }[];
+  mediaStoryNames?: ReadonlyMap<string, readonly string[]>;
   compilerOwnedNames?: ReadonlySet<string>;
   inputs: readonly string[];
   formatDirs?: readonly string[];
@@ -43,6 +44,19 @@ export function usesTwee2(path: string, project?: CompilerProject): boolean {
 
 export function isCompilerScript(path: string): boolean {
   return /\.js$/i.test(path);
+}
+
+function isCompilerHtml(path: string): boolean {
+  return /\.html?$/i.test(path);
+}
+
+export function isCompilerHtmlSource(project: CompilerProject | undefined, file: string): boolean {
+  const path = project?.sourcePaths?.get(file);
+  return path !== undefined && isCompilerHtml(path);
+}
+
+export function formattingSourcePath(file: string, selected: string, project?: CompilerProject): string {
+  return isTweeFile(selected) ? selected : project?.sourcePaths?.get(file) ?? selected;
 }
 
 export async function readCompilerProject(root: string): Promise<CompilerProject | undefined> {
@@ -69,18 +83,20 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     // Reuse parsed inputs so no source or media payload has to be read again.
     const story = files.length === result.stats.files.length ? result.story
       : (await compileIncremental({ ...options, sources: files.map(file => file.path) }, cache)).story;
-    const html = /\.html?$/i;
     // When the same spelling is reached twice, the compiler's result keeps
     // the loaded file but its incremental cache may discard the parsed entry.
-    // Replay just the missing imports using the compiler's selected paths.
-    const missingImports = files.map(file => file.path).filter(path => html.test(path) && !cache.has(path));
+    const media = mediaDestinations(story.passages);
+    project.media = media;
+    const missingInputs = files.map(file => file.path).filter(path => !cache.has(path)
+      && (isCompilerHtml(path) || (media.length > 0 && isTweeFile(path))));
     const recovered = new Map<string, FileCacheEntry>();
-    const recovery = missingImports.length > 0
-      ? await compileIncremental({ ...options, sources: missingImports, exclude: undefined }, recovered) : undefined;
+    const recovery = missingInputs.length > 0
+      ? await compileIncremental({ ...options, sources: missingInputs, exclude: undefined }, recovered) : undefined;
     const sources = new Map<string, 'story' | 'script'>();
     const sourcePaths = new Map<string, string>();
     const htmlSources = new Map<string, FileCacheEntry['passages']>();
     const htmlCache = new Map<string, FileCacheEntry>();
+    const mediaStoryNames = new Map<string, readonly string[]>();
     const recordFormatError = (path: string, message: string) => {
       project.formatError ??= new Error(`Cannot determine the story format: ${resolve(path)}: ${message}`);
     };
@@ -88,8 +104,9 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       sourcePaths.set(identity, resolve(path));
       if (isTweeFile(path)) sources.set(identity, 'story');
       else if (isCompilerScript(path)) sources.set(identity, 'script');
-      if (!html.test(path)) continue;
       const entry = cache.get(path) ?? recovered.get(path);
+      if (media.length && isTweeFile(path)) mediaStoryNames.set(identity, entry?.passages.map(passage => passage.name) ?? []);
+      if (!isCompilerHtml(path)) continue;
       if (!entry) recordFormatError(path, 'The selected import could not be loaded.');
       const error = entry?.diagnostics.find(diagnostic => diagnostic.level === 'error');
       if (error) recordFormatError(path, error.message);
@@ -98,15 +115,15 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
         htmlCache.set(path, entry);
       }
     }
-    // The compiler allocates names for media, including collisions with
-    // authored passages. Retain the destinations without retaining payloads.
-    project.media = mediaDestinations(story.passages);
-    project.compilerOwnedNames = new Set(story.passages.filter(passage => !passage.source).map(passage => passage.name));
+    project.mediaStoryNames = mediaStoryNames;
+    const mediaNames = new Set(media.map(passage => passage.name));
+    project.compilerOwnedNames = new Set(story.passages
+      .filter(passage => !passage.source && !mediaNames.has(passage.name)).map(passage => passage.name));
     for (const { level, file, line, message } of [...result.diagnostics, ...(recovery?.diagnostics ?? [])]) {
       if (level !== 'error' || !file || line !== undefined) continue;
       const identity = sourceIdentity(file);
       if (identity === output) continue;
-      if (html.test(file)) {
+      if (isCompilerHtml(file)) {
         recordFormatError(file, message);
         sourcePaths.set(identity, resolve(file));
       }
@@ -135,22 +152,29 @@ function mediaDestinations(passages: readonly ReadonlyPassage[]) {
     .map(({ name, tags }) => ({ name, tags: [...tags] }));
 }
 
-/** Replay the current sources and proposed edits with the compiler's name allocator. */
-export async function movedMediaDestination(
-  project: CompilerProject, before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>,
-): Promise<string | undefined> {
+/** Only changes to the ordered names can affect the allocator. */
+export function mediaStoryKey(project: CompilerProject, contents: ReadonlyMap<string, string>): string {
+  const { parseTwee } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
+  return JSON.stringify([...project.mediaStoryNames ?? []].map(([path, names]) => {
+    const content = contents.get(path);
+    if (content === undefined) return names;
+    const filename = project.sourcePaths!.get(path)!;
+    return parseTwee(content, { filename, twee2Compat: usesTwee2(filename, project), trim: project.trim })
+      .passages.map(passage => passage.name);
+  }));
+}
+
+/** Ask the compiler to allocate names with the current Twee buffers. */
+export async function allocateMediaDestinations(project: CompilerProject, contents: ReadonlyMap<string, string>) {
   const { compileIncremental } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-  const cache = new Map<string, FileCacheEntry>();
-  const compile = (overrides: ReadonlyMap<string, string>) => compileIncremental({
+  const { story } = await compileIncremental({
     outputMode: 'twee3', twee2Compat: project.twee2Compat, trim: project.trim, tagAliases: project.tagAliases,
     sources: [...(project.sourcePaths ?? [])].map(([identity, filename]) => {
-      const content = overrides.get(identity) ?? before.get(identity);
+      const content = contents.get(identity);
       return content === undefined ? filename : { filename, content };
     }),
-  }, cache, new Set());
-  const current = mediaDestinations((await compile(before)).story.passages);
-  const renamed = mediaDestinations((await compile(after)).story.passages);
-  return current.find((passage, index) => passage.name !== renamed[index]?.name)?.name;
+  }, new Map());
+  return mediaDestinations(story.passages);
 }
 
 /** Ask the compiler which HTML code inputs have generated names. The cache
