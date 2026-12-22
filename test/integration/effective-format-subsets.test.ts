@@ -300,7 +300,7 @@ it('retains compiler-selected HTML when directory and explicit inputs overlap (#
   await expect(formatFiles('story.tw', directory)).rejects.toThrow('Cannot determine the story format');
 });
 
-it.each([':: Start\n', ''])('checks both imported variable scopes with authored source %j (#514)', source => {
+it.each([':: Start\n', ''])('checks both imported variable scopes with authored source %j (#514, #522)', async source => {
   writeFileSync(join(directory, 'earlier.tw'), ':: Earlier\n');
   writeFileSync(join(directory, 'story.tw'), source);
   writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["earlier.tw","story.tw","base.html"]}');
@@ -314,6 +314,15 @@ it.each([':: Start\n', ''])('checks both imported variable scopes with authored 
   expect(report.stdout).toContain('StoryVariables in');
   expect(report.stdout).toContain('StoryTransients in');
   expect(report.stdout).toContain('base.html');
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'story.tw' } });
+    expect(result.isError).toBeFalsy();
+    const diagnostics = JSON.parse((result.content as { text: string }[])[0].text);
+    expect(diagnostics.filter((d: { code: string }) => d.code === 'SP207')).toEqual([
+      expect.objectContaining({ file: 'story.tw', message: expect.stringMatching(/StoryVariables in .*base\.html/) }),
+      expect.objectContaining({ file: 'story.tw', message: expect.stringMatching(/StoryTransients in .*base\.html/) }),
+    ]);
+  });
 });
 
 it('withholds formatting when a compiler-selected HTML import cannot be decoded (#493)', async () => {
@@ -342,15 +351,50 @@ it('validates an imported entry passage against the compiler HTML passages (#493
   expect(cli('check', '--format=json').stdout).toContain('SP004');
 });
 
-it('reports an omitted imported start without an authored StoryData (#506)', () => {
-  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n\n:: Chapter\n');
+it.each([false, true])('reports an omitted imported start with compiler override %s (#506, #525)', async configured => {
+  writeFileSync(join(directory, 'earlier.tw'), ':: Start\n');
+  writeFileSync(join(directory, 'story.tw'), ':: Chapter\n');
+  writeFileSync(join(directory, 'empty.tw'), '');
   writeFileSync(join(directory, 'base.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
     + '<tw-passagedata pid="1" name="Imported" tags="Twine.private">Hidden</tw-passagedata></tw-storydata>');
-  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","base.html"]}');
-  const result = cli('check', '--format=json');
-  expect(result.status).toBe(1);
-  expect(result.stdout).toContain('SP004');
-  expect(result.stdout).toContain('Imported');
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({
+    sources: ['earlier.tw', 'story.tw', 'empty.tw', 'base.html'],
+    ...(configured ? { startPassage: 'Imported' } : {}),
+  }));
+  const message = expect.stringMatching(/base\.html.*Imported/);
+  for (const args of [[], ['story.tw'], ['empty.tw']]) {
+    const result = cli('check', '--format=json', ...args);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).files).toEqual([expect.objectContaining({
+      uri: pathToFileURL(join(directory, args[0] ?? 'earlier.tw')).href,
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'SP004', message })]),
+    })]);
+  }
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'story.tw' } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual([
+      expect.objectContaining({ file: 'story.tw', code: 'SP004', message }),
+    ]);
+  });
+});
+
+it('validates grouped configured alternatives regardless of whitespace (#527)', () => {
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n{caption true}\n{caption "text"}\n');
+  for (const schema of ['number|(string)', 'number | (string)']) {
+    writeFileSync(join(directory, 'spindle.config.json'), JSON.stringify({ macros: { caption: { parameters: [schema] } } }));
+    const checked = cli('check', '--format=json');
+    expect(checked.status).toBe(1);
+    expect(checked.stdout.match(/SP109/g)).toHaveLength(1);
+  }
+});
+
+it.each(['boolean number', 'boolean)'])('reports the macro with malformed trailing schema tokens in %s (#527)', schema => {
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n{caption true}\n');
+  writeFileSync(join(directory, 'spindle.config.json'), JSON.stringify({ macros: { caption: { parameters: [schema] } } }));
+  const checked = cli('check', '--format=json');
+  expect(checked.status).toBe(1);
+  expect(checked.stderr).toContain('Invalid macro parameter schema for {caption}');
 });
 
 it('uses effective imported defaults and both compiler-allocated HTML scripts (#507)', () => {

@@ -26,6 +26,8 @@ export async function createBatchWorkspace(
   try {
     // Configure macros before initialization builds markup and usage indices.
     workspace.macros.loadConfig(config.macros);
+    const errors = workspace.macros.configuredSchemaErrors();
+    if (errors.length) throw new Error(errors.join('\n'));
     const sources = new Map(contents);
     if (!standalone) await addProjectSources(sources, root, compilerProject);
     workspace.initialize(sources);

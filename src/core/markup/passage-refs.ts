@@ -1,5 +1,6 @@
 import type { PassagePiece, TextPiece } from '@rohal12/spindle/tooling';
 import type { Position, Range } from '../types.js';
+import type { WorkspaceModel } from '../workspace/workspace-model.js';
 import type { DocumentMarkup, MarkupContext, PassageMarkup } from './passage-markup.js';
 
 /**
@@ -60,6 +61,15 @@ function passageRefs(passage: PassageMarkup): readonly PassageRef[] {
 /** The passage names written out in a document. */
 export function documentPassageRefs(doc: DocumentMarkup): PassageRef[] {
   return doc.passages.flatMap((passage) => [...passageRefs(passage)]);
+}
+
+/** Live references in compiler imports have no editable document coordinates. */
+export function* importedPassageRefs(workspace: WorkspaceModel) {
+  for (const { passage, markup } of workspace.effectiveImportedMarkup()) {
+    for (const piece of markup.pieces) {
+      if (piece.kind === 'passage') yield { name: piece.name, sourceUri: passage.sourceUri };
+    }
+  }
 }
 
 /** The references to passage `name` in a document. */

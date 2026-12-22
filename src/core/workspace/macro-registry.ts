@@ -20,6 +20,7 @@ interface SupplementEntry {
 
 interface CompiledSchema {
   parameters: Parameters | null;
+  error?: string;
   passages?: number[] | null;
 }
 
@@ -147,6 +148,16 @@ export class MacroRegistry {
     this.onChange?.();
   }
 
+  configuredSchemaErrors(): string[] {
+    const errors: string[] = [];
+    for (const [name, entry] of this.configEntries) {
+      if (entry.parameters === undefined) continue;
+      const { error } = this.compileSchema(entry.parameters);
+      if (error) errors.push(`Invalid macro parameter schema for {${name}}. ${error}`);
+    }
+    return errors;
+  }
+
   /**
    * Replace the set of macros discovered from Story.defineMacro() calls.
    * Previously discovered definitions that are no longer present are dropped,
@@ -234,9 +245,8 @@ export class MacroRegistry {
     if (!schema) {
       try {
         schema = { parameters: new Parameters(variants) };
-      } catch {
-        // A malformed schema only disables this macro's checks.
-        schema = { parameters: null };
+      } catch (error) {
+        schema = { parameters: null, error: error instanceof Error ? error.message : String(error) };
       }
       this.schemas.set(variants, schema);
     }

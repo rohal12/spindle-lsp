@@ -3,7 +3,7 @@ import { splitLines } from '../core/text.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { workspaceMacroHeads } from '../core/markup/macro-heads.js';
-import { documentPassageRefs } from '../core/markup/passage-refs.js';
+import { documentPassageRefs, importedPassageRefs } from '../core/markup/passage-refs.js';
 
 // ---------------------------------------------------------------------------
 // Core code lens function (no LSP dependency)
@@ -60,16 +60,16 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
   const effective = new Set(workspace.getEffectiveAuthoredPassages());
   let bracketLinkCount = 0;
   const passageCounts = new Map<string, number>();
+  const countReference = ({ name }: { name: string }) => passageCounts.set(name, (passageCounts.get(name) ?? 0) + 1);
   for (const docUri of workspace.documents.getUris()) {
     const doc = workspace.markup.get(docUri);
     if (!doc) continue;
     for (const passage of doc.passages) {
       if (effective.has(passage.passage)) bracketLinkCount += passage.bracketLinks.length;
     }
-    for (const ref of documentPassageRefs(doc)) {
-      passageCounts.set(ref.name, (passageCounts.get(ref.name) ?? 0) + 1);
-    }
+    documentPassageRefs(doc).forEach(countReference);
   }
+  for (const ref of importedPassageRefs(workspace)) countReference(ref);
   for (const { name } of widgets) {
     if (!workspace.getEffectiveMacro(name)) {
       const key = name.toLowerCase();

@@ -12,7 +12,7 @@ import { collectVariableReferences } from '../core/parsing/executable-refs.js';
 import { sourceView, viewIndex } from '../core/markup/source-view.js';
 import { positionToOffset, splitLines } from '../core/text.js';
 import { bracketLinkMismatch } from '../core/parsing/link-runtime.js';
-import { encodeEnclosingMarkup, passageRefAt, type PassageRef } from '../core/markup/passage-refs.js';
+import { encodeEnclosingMarkup, importedPassageRefs, passageRefAt, type PassageRef } from '../core/markup/passage-refs.js';
 import type { PassageMarkup } from '../core/markup/passage-markup.js';
 import { encodeStringLiteralBody } from '../core/parsing/js-string-literal.js';
 import { workspaceMacroHeads, macroHeadAt } from '../core/markup/macro-heads.js';
@@ -98,10 +98,8 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
             .at(documentUri, head.range);
         }
       }
-      for (const { passage, markup } of workspace.effectiveImportedMarkup()) {
-        if (markup.pieces.some(piece => piece.kind === 'passage' && piece.name === symbol.name)) {
-          throw importedReferenceError(passage.sourceUri).at(uri, symbol.range);
-        }
+      for (const ref of importedPassageRefs(workspace)) {
+        if (ref.name === symbol.name) throw importedReferenceError(ref.sourceUri).at(uri, symbol.range);
       }
       const refEdits: Array<{ uri: string; ref: PassageRef; text: string }> = [];
       for (const { uri: refUri, ref } of findPassageRefs(symbol.name, workspace)) {

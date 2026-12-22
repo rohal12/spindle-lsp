@@ -4,8 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { resolveInputTargets, readFileContents } from '../core/workspace/file-inputs.js';
 
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
-import { computeDiagnostics } from '../plugins/diagnostics.js';
-import type { DiagnosticOptions } from '../plugins/diagnostics.js';
+import { batchDiagnosticOptions, computeDiagnostics } from '../plugins/diagnostics.js';
 import { loadConfigFile } from '../core/workspace/config-loader.js';
 import type { SpindleProjectConfig } from '../core/workspace/config-loader.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
@@ -150,10 +149,7 @@ export async function runCheck(args: string[]): Promise<number> {
     }
 
     // Compute diagnostics for each file
-    const diagOptions: DiagnosticOptions = {
-      importedDeclarationOwner: workspace.passages.getDocumentUris().find(uri => fileContents.has(uri))
-        ?? fileContents.keys().next().value,
-    };
+    const diagOptions = batchDiagnosticOptions(workspace, fileContents);
     if (options.maxLineLength !== null) {
       diagOptions.maxLineLength = options.maxLineLength;
     }

@@ -311,19 +311,11 @@ function lexFormat(formatString: string): FormatLex[] {
       }
     } else if (ch === '|') {
       pos++;
-      const next = formatString[pos];
-      if (next === '+') {
+      if (formatString[pos] === '+') {
         pos++;
         lexed.push({ kind: FormatKind.MaybeNext });
-      } else if (next === undefined) {
-        throw new Error("Lex: Expected content after '|'");
-      } else if (wsRe.test(next)) {
-        pos++;
-        lexed.push({ kind: FormatKind.Or });
-      } else if (identStartRe.test(next) || quoteRe.test(next)) {
-        lexed.push({ kind: FormatKind.Or });
       } else {
-        throw new Error(`Lex: Invalid character after '|': '${next}'`);
+        lexed.push({ kind: FormatKind.Or });
       }
     } else if (quoteRe.test(ch)) {
       const quoted = readQuoted(formatString, pos);
@@ -444,7 +436,13 @@ function parseFormat(formatString: string): Format | null {
     return lhs;
   }
 
-  return exprBp(0);
+  const format = exprBp(0);
+  const trailing = tokens[index];
+  if (trailing) {
+    if (trailing.kind === FormatKind.Group && !trailing.open) throw new Error('Parse: Unexpected closing parenthesis');
+    throw new Error('Parse: Expected an operator between parameter terms');
+  }
+  return format;
 }
 
 // ---------------------------------------------------------------------------
