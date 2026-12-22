@@ -74,8 +74,17 @@ import { ClosingTagEdits } from './closing-tags.js';
  */
 export interface DiagnosticOptions {
   maxLineLength?: number;
-  /** Batch checks publish diagnostics only for selected documents. */
-  importedDeclarationOwner?: string;
+  /** Where to publish project diagnostics that have no editable source location. */
+  projectDiagnosticOwner?: string;
+}
+
+export function prepareBatchDiagnostics(workspace: WorkspaceModel, selected: ReadonlyMap<string, string>): DiagnosticOptions {
+  const errors = workspace.macros.configuredSchemaErrors();
+  if (errors.length) throw new Error(errors.join('\n'));
+  return {
+    projectDiagnosticOwner: workspace.passages.getDocumentUris().find(uri => selected.has(uri))
+      ?? [...selected.keys()].find(uri => !workspace.isMacroSource(uri)),
+  };
 }
 
 export function computeDiagnostics(uri: string, workspace: WorkspaceModel, options?: DiagnosticOptions): SpindleDiagnostic[] {
@@ -105,11 +114,17 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   };
 
   const story = storyReport(workspace);
-  const importedOwner = options?.importedDeclarationOwner ?? story.diagnosticOwner;
-  attempt(() => declarationDiagnostics(doc, workspace, importedOwner));
+  const projectOwner = options?.projectDiagnosticOwner;
+  attempt(() => declarationDiagnostics(doc, workspace, projectOwner ?? story.diagnosticOwner));
+  if (uri === (projectOwner ?? story.metadata.entryFallbackOwner)) {
+    const range = doc.passages[0]?.passage.nameRange ?? documentAnchor(doc);
+    for (const message of story.metadata.entryFallback) {
+      diagnostics.push(makeDiag(range, DiagnosticCode.MissingEntryPassage, message));
+    }
+  }
   if (doc.passages.length === 0) return diagnostics;
 
-  for (const diagnostic of story.metadata.get(doc) ?? []) diagnostics.push(diagnostic);
+  for (const diagnostic of story.metadata.located.get(doc) ?? []) diagnostics.push(diagnostic);
   const { effective, destinations, getPassageNames } = story;
   const parentReports: ParentReports = new Map();
   for (const passage of doc.passages) {
@@ -183,7 +198,7 @@ interface StoryReport {
   readonly getPassageNames: () => ReadonlySet<string>;
   readonly diagnosticOwner: string | undefined;
   /** Compiler errors on every source StoryData, plus effective entry errors. */
-  readonly metadata: ReadonlyMap<DocumentMarkup, SpindleDiagnostic[]>;
+  readonly metadata: ReturnType<typeof storyDataDiagnostics>;
   /** Compiler-effective runtime passages, in their original story slots. */
   readonly passages: readonly PassageMarkup[];
   /** The macros the story may use, with the variable an input macro binds. */
@@ -305,15 +320,17 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
 }
 
 /** Keep compiler-owned decoding and effective metadata semantics, including replacements. */
-function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: WorkspaceModel): Map<DocumentMarkup, SpindleDiagnostic[]> {
-  const found = new Map<DocumentMarkup, SpindleDiagnostic[]>();
-  const data = workspace.passages.getEffectivePassage('StoryData');
-  const implicit = workspace.passages.getEffectivePassage('Start');
-  const imported = workspace.getEffectiveImportedStoryData();
+function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: WorkspaceModel) {
+  const located = new Map<DocumentMarkup, SpindleDiagnostic[]>();
+  const entryFallback: string[] = [];
+  const report = { located, entryFallback, entryFallbackOwner: documents[0]?.uri };
+  const data = workspace.getEffectiveAuthoredPassage('StoryData');
+  const implicit = workspace.getEffectiveAuthoredPassage('Start') ?? workspace.getEffectiveImportedPassage('Start');
+  const imported = workspace.getEffectiveImportedPassage('StoryData');
   // Keep the compiler lazy for partial stories without metadata or an omitted
   // entry. The existing runtime-role index proves an ordinary Start usable.
   const configured = workspace.compilerStart;
-  if (!configured && !data && imported === undefined && (!implicit || isRuntimePassage(implicit))) return found;
+  if (!configured && !data && !imported && (!implicit || isRuntimePassage(implicit))) return report;
   const { StoryBuilder, startPassageDiagnostics } = createCompilerRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const builder = new StoryBuilder();
   const sources = new Map(documents.flatMap(doc => doc.passages.map(passage => [passage.passage, passage] as const)));
@@ -331,30 +348,27 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
     const diagnostics: import('@rohal12/twee-ts').Diagnostic[] = [];
     builder.add(input, diagnostics);
     if (source.name === 'StoryData') {
-      const list = found.get(passage.doc) ?? [];
+      const list = located.get(passage.doc) ?? [];
       for (const diagnostic of diagnostics) {
         if (diagnostic.level === 'error') list.push(
           makeDiag(passage.range(0, passage.content.trimEnd().length), DiagnosticCode.InvalidStoryData, diagnostic.message));
       }
-      found.set(passage.doc, list);
+      located.set(passage.doc, list);
     }
   }
-  if (imported !== undefined) builder.add({ name: 'StoryData', tags: [], text: imported }, []);
+  if (imported) builder.add({ name: 'StoryData', tags: [], text: imported.text }, []);
   for (const passage of workspace.compilerMedia) {
     if (!builder.has(passage.name)) builder.add({ ...passage, text: '' }, []);
   }
   const story = builder.build();
   const start = configured ?? (story.twine2.start || 'Start');
-  const entry = workspace.passages.getEffectivePassage(start);
+  const entry = workspace.getEffectiveAuthoredPassage(start);
   const importedEntry = workspace.getEffectiveImportedPassage(start);
   // Partial editor workspaces need not yet have Start. A source-present
   // implicit Start must still be checked for compiler omission.
-  const owner = configured ? entry ?? data ?? implicit : story.twine2.start ? data ?? entry : entry;
-  const markup = (owner && sources.get(owner))
-    ?? (configured || importedEntry || (imported !== undefined && story.twine2.start)
-      ? documents.find(doc => doc.passages.length > 0)?.passages[0] : undefined);
-  if (markup) {
-    const diagnostics = found.get(markup.doc) ?? [];
+  const owner = !configured && story.twine2.start ? data ?? entry : entry;
+  const markup = owner && sources.get(owner);
+  if (markup || configured || importedEntry || (imported && story.twine2.start)) {
     let compiled = story;
     if (importedEntry) {
       builder.add(importedEntry, []);
@@ -362,11 +376,18 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
     } else if (entry && workspace.tagAliases) {
       compiled = { ...story, passages: story.passages.map(p => p.name === entry.name ? { ...p, tags: entry.tags ?? [] } : p) };
     }
-    diagnostics.push(...startPassageDiagnostics(compiled, start).map(d =>
-      makeDiag(markup.passage.nameRange, DiagnosticCode.MissingEntryPassage, d.message)));
-    found.set(markup.doc, diagnostics);
+    const diagnostics = startPassageDiagnostics(compiled, start);
+    if (markup) {
+      const list = located.get(markup.doc) ?? [];
+      list.push(...diagnostics.map(d => makeDiag(markup.passage.nameRange, DiagnosticCode.MissingEntryPassage, d.message)));
+      located.set(markup.doc, list);
+    } else {
+      const origin = importedEntry ?? imported;
+      const context = origin ? `In ${fileURLToPath(origin.sourceUri)}: ` : '';
+      entryFallback.push(...diagnostics.map(d => context + d.message));
+    }
   }
-  return found;
+  return report;
 }
 
 /** The names the passage `name` declares with the shape of their default, or undefined if the story has no such passage. */
@@ -544,12 +565,16 @@ function storyVariablesDiagnostics(uri: string, doc: DocumentMarkup, story: Stor
   return diagnostics;
 }
 
+function documentAnchor(doc: DocumentMarkup): Range {
+  const origin = { line: 0, character: 0 };
+  return doc.passages[0]?.passage.headerEnd ?? { start: origin, end: origin };
+}
+
 function declarationDiagnostics(doc: DocumentMarkup, workspace: WorkspaceModel, importedOwner: string | undefined): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
   // Imported bodies have synthetic offsets. Anchor their errors on the
   // selected authored owner and identify the export in the message.
-  const origin = { line: 0, character: 0 };
-  const anchor = doc.passages[0]?.passage.headerEnd ?? { start: origin, end: origin };
+  const anchor = documentAnchor(doc);
   for (const name of ['StoryVariables', 'StoryTransients'] as const) {
     const authored = workspace.getVariableDeclarationPassage(name);
     const imported = !authored && doc.uri === importedOwner ? workspace.getEffectiveImportedPassage(name) : undefined;

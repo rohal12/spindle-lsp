@@ -10,7 +10,7 @@ import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { resolvePassageTags, type TagAliases } from '../core/workspace/compiler-project.js';
 import type { BatchProject } from '../core/workspace/file-inputs.js';
-import { isTweeFile } from '../core/workspace/macro-sources.js';
+import { isTweeFile, isTweeLanguage } from '../core/workspace/macro-sources.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
 import { macroTokens } from '../core/markup/tokens.js';
@@ -308,7 +308,7 @@ function isStoryDocument(uri: string, languageId: string | undefined): boolean {
   if (uri.startsWith('file:')) {
     try { source = fileURLToPath(uri); } catch { return false; }
   }
-  return isTweeFile(source) || languageId === 'twee' || languageId === 'twee3';
+  return isTweeFile(source) || isTweeLanguage(languageId);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,7 +343,8 @@ export const formatPlugin: SpindlePlugin = {
 
     function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] | null {
       const languageId = ctx.documentLanguageId?.(uri);
-      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.usesTwee2(uri) || !isStoryDocument(uri, languageId)) return [];
+      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.usesTwee2(uri)) return [];
+      if (!ctx.workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
       const doc = TextDocument.create(uri, 'twee', 0, text);

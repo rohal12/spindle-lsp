@@ -12,6 +12,10 @@ import { COMPILER_CONFIG_FILENAME, isTweeFile, TWEE_SOURCE_GLOB, usesTwee2, type
 
 export { isTweeFile };
 
+export function isTweeLanguage(languageId: string | undefined): boolean {
+  return languageId === 'twee' || languageId === 'twee3';
+}
+
 /**
  * JavaScript/TypeScript files scanned for `Story.defineMacro({...})` calls.
  */

@@ -653,6 +653,7 @@ interface LspSession {
   publishes: PublishedDiagnostics[];
   watchers: FileSystemWatcher[];
   warnings: string[];
+  errors: string[];
   /**
    * Everything the server logged so far (vscode-languageserver forwards
    * console output to the client as window/logMessage).
@@ -735,12 +736,14 @@ async function startLsp(
   const publishes: PublishedDiagnostics[] = [];
   const watchers: FileSystemWatcher[] = [];
   const warnings: string[] = [];
+  const errors: string[] = [];
   const waiters: Array<() => void> = [];
   let log = '';
   conn.onNotification('window/logMessage', (params: { message: string }) => {
     log += params.message + '\n';
   });
   conn.onNotification('window/showMessage', (params: { type: number; message: string }) => {
+    if (params.type === 1) errors.push(params.message);
     if (params.type === 2) warnings.push(params.message);
   });
   conn.onNotification('textDocument/publishDiagnostics', (params: PublishedDiagnostics) => {
@@ -775,6 +778,7 @@ async function startLsp(
     publishes,
     watchers,
     warnings,
+    errors,
     log: () => log,
     latest(uri) {
       for (let i = publishes.length - 1; i >= 0; i--) {
@@ -837,9 +841,9 @@ async function documentSymbolNames(session: LspSession, uri: string): Promise<st
   return symbols.map(s => s.name);
 }
 
-function didOpen(session: LspSession, uri: string, text: string): Promise<void> {
+function didOpen(session: LspSession, uri: string, text: string, languageId = 'twee'): Promise<void> {
   return session.conn.sendNotification('textDocument/didOpen', {
-    textDocument: { uri, languageId: 'twee', version: 1, text },
+    textDocument: { uri, languageId, version: 1, text },
   });
 }
 
@@ -1254,6 +1258,55 @@ describe('Integration: LSP server over stdio', () => {
     expect(await format()).toEqual([expect.objectContaining({ newText: story.replace('::  ', ':: ') })]);
   });
 
+  it.each(['Spindle', 'SugarCube'])('keeps Markdown examples out of the %s story (#521)', async format => {
+    const story = `:: StoryData\n{"format":"${format}"}\n::  Start\n`;
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw"]}',
+      'story.tw': story,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const formatting = () => session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    const expected = format === 'Spindle'
+      ? [expect.objectContaining({ newText: story.replace('::  ', ':: ') })] : null;
+    expect(await formatting()).toEqual(expected);
+    const readme = uriFor(dir, 'README.md');
+    const example = `\`\`\`twee\n:: StoryData\n{"format":"${format === 'Spindle' ? 'SugarCube' : 'Spindle'}"}\n:: Example\n\`\`\`\n`;
+    await didOpen(session, readme, example, 'markdown');
+    expect(await formatting()).toEqual(expected);
+    await didChangeFull(session, readme, 2, example.replace('Example', 'Edited'));
+    expect(await formatting()).toEqual(expected);
+    if (format === 'Spindle') {
+      await didOpen(session, 'untitled:Draft', ':: Draft\n');
+      const symbols = await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' });
+      expect(symbols.map(symbol => symbol.name).sort()).toEqual(['Draft', 'Start', 'StoryData']);
+    }
+  });
+
+  it('counts references from effective HTML passages in passage lenses (#523)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["old.html","base.html","story.tw"]}',
+      'story.tw': ':: Start\n[[Target]]\n:: Target\n',
+      'old.html': '<tw-storydata name="Old" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Imported">[[Target]] [[Target]]</tw-passagedata></tw-storydata>',
+      'base.html': '<tw-storydata name="Current" format="Spindle" startnode="1">'
+        + '<tw-passagedata pid="1" name="Imported">[[Target]]</tw-passagedata></tw-storydata>',
+    });
+    const session = await startLsp(dir);
+    const textDocument = { uri: uriFor(dir, 'story.tw') };
+    const lenses = await session.conn.sendRequest<CodeLens[]>('textDocument/codeLens', { textDocument });
+    expect(lenses.find(lens => lens.range.start.line === 2)?.command?.title).toBe('2 references');
+    const position = { line: 2, character: 4 };
+    const references = await session.conn.sendRequest<Location[]>('textDocument/references', {
+      textDocument, position, context: { includeDeclaration: false },
+    });
+    expect(references.map(ref => ref.uri)).toEqual([textDocument.uri]);
+    await expect(session.conn.sendRequest('textDocument/rename', { textDocument, position, newName: 'Hall' }))
+      .rejects.toThrow('base.html');
+  });
+
   it('recovers the initial project scan after a compiler config is corrected', async () => {
     const dir = makeTempWorkspace({ 'twee-ts.config.json': '{', 'story.tw': '::  Start\n' });
     const session = await startLsp(dir);
@@ -1496,6 +1549,31 @@ describe('Integration: LSP server over stdio', () => {
     writeFileSync(join(dir, 'shared.txt'), ':: Updated\n');
     await watchedFileChanged(session, uriFor(dir, 'shared.txt'), 2);
     await expect.poll(async () => (await symbols()).map(symbol => symbol.name)).toEqual(['Updated']);
+  });
+
+  it.each(['tw', 'tw2'])('formats physical Twee alias targets with the %s compiler role (#526)', async extension => {
+    const alias = `alias.${extension}`;
+    const story = '::  Start\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': JSON.stringify({ sources: [alias] }),
+      'story.txt': story,
+    });
+    symlinkSync('story.txt', join(dir, alias));
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.txt');
+    await didOpen(session, uri, story, 'plaintext');
+    const request = { textDocument: { uri }, options: { tabSize: 2, insertSpaces: true } };
+    const edits = await session.conn.sendRequest('textDocument/formatting', request);
+    const rangeEdits = await session.conn.sendRequest<TextEdit[]>('textDocument/rangeFormatting', {
+      ...request, range: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } },
+    });
+    if (extension === 'tw2') {
+      expect(edits).toEqual([]);
+      expect(rangeEdits).toEqual([]);
+    } else {
+      expect(edits).toEqual([expect.objectContaining({ newText: ':: Start\n' })]);
+      expect(TextDocument.applyEdits(TextDocument.create(uri, 'plaintext', 1, story), rangeEdits)).toBe(':: Start\n');
+    }
   });
 
   it('watches compiler-selected story folders outside the editor project', async () => {
@@ -2060,6 +2138,37 @@ describe('Integration: LSP server over stdio', () => {
     expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\nLeave this\n' })]);
   });
 
+  it('refuses partial renames while a compiler story source is skipped (#524)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","legacy.tw"]}',
+      'story.tw': '::  Start\n:: Target\n',
+    });
+    const legacy = ':: Legacy\nCafé [[Target]]\n';
+    writeFileSync(join(dir, 'legacy.tw'), Buffer.from(legacy, 'latin1'));
+    const session = await startLsp(dir);
+    const textDocument = { uri: uriFor(dir, 'story.tw') };
+    const position = { line: 1, character: 4 };
+    const prepare = () => session.conn.sendRequest('textDocument/prepareRename', { textDocument, position });
+    const rename = () => session.conn.sendRequest<WorkspaceEdit | null>('textDocument/rename', {
+      textDocument, position, newName: 'Lobby',
+    });
+    expect(await prepare()).toBeNull();
+    expect(await rename()).toBeNull();
+    expect(await session.conn.sendRequest('textDocument/formatting', {
+      textDocument, options: { tabSize: 2, insertSpaces: true },
+    })).toEqual([expect.objectContaining({ newText: ':: Start\n:: Target\n' })]);
+
+    const legacyUri = uriFor(dir, 'legacy.tw');
+    await didOpen(session, legacyUri, legacy);
+    expect(await prepare()).toMatchObject({ placeholder: 'Target' });
+    expect((await rename())?.changes?.[legacyUri]).toEqual([expect.objectContaining({ newText: 'Lobby' })]);
+    await didClose(session, legacyUri);
+    expect(await rename()).toBeNull();
+    writeFileSync(join(dir, 'legacy.tw'), legacy);
+    await watchedFileChanged(session, legacyUri, 2);
+    expect((await rename())?.changes?.[legacyUri]).toEqual([expect.objectContaining({ newText: 'Lobby' })]);
+  });
+
   it('loads and reloads an inherited macro config and edits that same file (#429)', async () => {
     const configFile = 'spindle.config.yaml';
     const dir = makeTempWorkspace({ [configFile]: 'macros:\n  acme: {}\n' });
@@ -2082,6 +2191,27 @@ describe('Integration: LSP server over stdio', () => {
     writeFileSync(join(dir, configFile), 'macros:\n  acme: {}\n  newMacro: {}\n');
     await watchedFileChanged(session, configUri, 2);
     await session.waitForDiagnostics(uri, lacksCode('SP100'), mark);
+  });
+
+  it('reports invalid macro schemas at startup and on config reload (#527)', async () => {
+    const config = 'spindle.config.json';
+    const dir = makeTempWorkspace({
+      'story.tw': ':: Start\n{caption true}\n',
+      [config]: '{"macros":{"caption":{"parameters":["boolean number"]}}}',
+    });
+    const session = await startLsp(dir);
+    await expect.poll(() => session.errors).toEqual([
+      expect.stringContaining('Invalid macro parameter schema for {caption}'),
+    ]);
+    const configUri = uriFor(dir, config);
+    writeFileSync(join(dir, config), '{"macros":{"caption":{"parameters":["boolean)"]}}}');
+    await watchedFileChanged(session, configUri, 2);
+    await expect.poll(() => session.errors[1]).toContain('Unexpected closing parenthesis');
+
+    writeFileSync(join(dir, config), '{"macros":{"caption":{"parameters":["number|(string)"]}}}');
+    await watchedFileChanged(session, configUri, 2);
+    await session.waitForDiagnostics(uriFor(dir, 'story.tw'), hasCode('SP109'));
+    expect(session.errors).toHaveLength(2);
   });
 
   it('scopes range edits and formats only story documents (#427, #428)', async () => {
@@ -2251,6 +2381,41 @@ describe('Integration: LSP server over stdio', () => {
     expect(parseYaml(TextDocument.applyEdits(document, changes![editorUri]))).toEqual({
       macros: { existing: { description: 'Unsaved macro' }, unknownMacro: { description: '' } },
     });
+  });
+
+  it('targets the most recently changed config buffer when two editor URIs share a file', async () => {
+    const configName = 'spindle.config.yaml';
+    const config = 'macros: {}\n';
+    const story = ':: Start\n{unknownMacro}\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw"]}',
+      'story.tw': story,
+      [configName]: config,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const configUri = uriFor(dir, configName);
+    const alias = configUri.replace(/^file:\/\//, 'file://localhost');
+    const diagnostics = (await session.waitForDiagnostics(uri, hasCode('SP100'))).filter(d => d.code === 'SP100');
+    const quickFix = async () => {
+      const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+      });
+      return actions.find(action => action.title === `Add 'unknownMacro' to ${configName}`)?.edit?.changes;
+    };
+    await didOpen(session, alias, config, 'yaml');
+    await didOpen(session, configUri, config, 'yaml');
+    expect(Object.keys(await quickFix() ?? {})).toEqual([configUri]);
+
+    const latest = '# Unsaved alias changes\nmacros:\n  existing:\n    description: Draft\n';
+    await didChangeFull(session, alias, 2, latest);
+    const changes = await quickFix();
+    expect(Object.keys(changes ?? {})).toEqual([alias]);
+    expect(parseYaml(TextDocument.applyEdits(TextDocument.create(alias, 'yaml', 2, latest), changes![alias]))).toEqual({
+      macros: { existing: { description: 'Draft' }, unknownMacro: { description: '' } },
+    });
+    await didClose(session, alias);
+    expect(Object.keys(await quickFix() ?? {})).toEqual([configUri]);
   });
 
   it.each([undefined, false, true])('negotiates duplicate signature labels, labelOffsetSupport=%s (#417)', async labelOffsetSupport => {

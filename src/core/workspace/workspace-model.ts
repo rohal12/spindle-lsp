@@ -274,6 +274,10 @@ export class WorkspaceModel extends EventEmitter {
     return !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
   }
 
+  isCompilerStorySource(uri: string): boolean {
+    return this.compilerSources?.get(this.diskUri(uri)) === 'story';
+  }
+
   usesTwee2(uri: string): boolean {
     const disk = this.diskUri(uri);
     const path = disk.startsWith('file:') ? fileURLToPath(disk) : disk;

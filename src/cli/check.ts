@@ -4,8 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { resolveInputTargets, readFileContents } from '../core/workspace/file-inputs.js';
 
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
-import { computeDiagnostics } from '../plugins/diagnostics.js';
-import type { DiagnosticOptions } from '../plugins/diagnostics.js';
+import { computeDiagnostics, prepareBatchDiagnostics } from '../plugins/diagnostics.js';
 import { loadConfigFile } from '../core/workspace/config-loader.js';
 import type { SpindleProjectConfig } from '../core/workspace/config-loader.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
@@ -135,12 +134,7 @@ export async function runCheck(args: string[]): Promise<number> {
     workspace = await createBatchWorkspace(uniqueFiles, fileContents, explicitConfig, cwd, {
       selectedPaths: inputs.selected, project: inputs.project,
     });
-  } catch (error) {
-    console.error(escapeTerminalText(error instanceof Error ? error.message : String(error)));
-    return 1;
-  }
 
-  try {
     // Spindle's rules do not apply to a story in another format: report
     // nothing (the reporters still print their empty output) and say why.
     if (!workspace.isSpindleProject()) {
@@ -150,10 +144,7 @@ export async function runCheck(args: string[]): Promise<number> {
     }
 
     // Compute diagnostics for each file
-    const diagOptions: DiagnosticOptions = {
-      importedDeclarationOwner: workspace.passages.getDocumentUris().find(uri => fileContents.has(uri))
-        ?? fileContents.keys().next().value,
-    };
+    const diagOptions = prepareBatchDiagnostics(workspace, fileContents);
     if (options.maxLineLength !== null) {
       diagOptions.maxLineLength = options.maxLineLength;
     }
@@ -181,8 +172,11 @@ export async function runCheck(args: string[]): Promise<number> {
     report(options.format, allResults);
 
     return hasErrors ? 1 : 0;
+  } catch (error) {
+    console.error(escapeTerminalText(error instanceof Error ? error.message : String(error)));
+    return 1;
   } finally {
-    workspace.dispose();
+    workspace?.dispose();
   }
 }
 

@@ -38,8 +38,7 @@ export interface CodeAction {
 export interface CodeActionOptions {
   /** Workspace root (filesystem path or file:// URI) used to locate the project config. */
   workspaceRoot?: string;
-  /** Resolve a disk URI to the URI used by its editor buffer, if open. */
-  openDocumentUri?: PluginContext['openDocumentUri'];
+  openDocument?: PluginContext['openDocument'];
   /** Aggregate rewritten passage characters to validate eagerly; selection uses Infinity. */
   passageEditBudget?: number;
 }
@@ -197,7 +196,8 @@ function prepareMacroConfig(
   const existingPath = findConfigFile(root);
   const configPath = existingPath ?? join(root, DEFAULT_CONFIG_FILENAME);
   const diskUri = pathToFileURL(configPath).href;
-  const configUri = options.openDocumentUri?.(diskUri) ?? diskUri;
+  const editor = options.openDocument?.(diskUri);
+  const configUri = editor?.uri ?? diskUri;
   const action = (macroName: string) => ({
     title: `Add '${macroName}' to ${basename(configPath)}`,
     kind: 'quickfix',
@@ -205,7 +205,7 @@ function prepareMacroConfig(
   });
 
   // Prefer the live editor contents when the config is open.
-  let text = workspace.documents.getText(configUri);
+  let text = editor?.getText() ?? workspace.documents.getText(configUri);
   if (!existingPath && text === undefined) {
     const start: Position = { line: 0, character: 0 };
     return macroName => ({
@@ -668,7 +668,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         ctx.workspace,
         {
           workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
-          openDocumentUri: ctx.openDocumentUri,
+          openDocument: ctx.openDocument,
           // Clients without server-applied edits need complete direct edits.
           passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
         },

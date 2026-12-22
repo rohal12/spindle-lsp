@@ -38,6 +38,7 @@ import {
   isExcludedProjectFile,
   isMacroSource,
   isTweeFile,
+  isTweeLanguage,
   isWithin,
 } from '../core/workspace/macro-sources.js';
 
@@ -46,8 +47,9 @@ const SOURCE_WATCH_PATTERNS = [
   '**/spindle.config.*', '**/*twee-config.*', `**/{package.json,.git,${COMPILER_CONFIG_FILENAME}}`,
 ];
 const SPINDLE_MANIFEST = 'node_modules/@rohal12/spindle/package.json';
+const RENAME_REQUESTS = new Set(['onPrepareRename', 'onRenameRequest']);
 const EDIT_REQUESTS = new Set([
-  'onPrepareRename', 'onRenameRequest', 'onCodeAction', 'onExecuteCommand',
+  ...RENAME_REQUESTS, 'onCodeAction', 'onExecuteCommand',
   'onDocumentFormatting', 'onDocumentRangeFormatting',
 ]);
 
@@ -115,7 +117,7 @@ export function startServer(args: string[]): void {
   const documents = new Map<string, TextDocument>();
   const documentIdentities = new Map<string, string>();
   const editorUris = new Map<string, string>();
-  const unreadableStories = new Set<string>();
+  const unreadableStories = new Map<string, 'format' | 'references'>();
   let workspace: WorkspaceModel;
   let activePlugins: SpindlePlugin[] = [];
   let workspaceRoot: string | undefined;
@@ -134,6 +136,7 @@ export function startServer(args: string[]): void {
   let compilerInputs = new Set<string>();
   let compilerFormatDirs = new Set<string>();
   let startupWarning: string | undefined;
+  let startupSchemaErrors: string[] = [];
   let scanRevision = 0;
   let rescanPending = false;
   let rescanFailed = false;
@@ -197,7 +200,11 @@ export function startServer(args: string[]): void {
     const model = workspace;
     const pluginConnection = gateConnection(connection, async method => {
       await initialScan;
-      if (EDIT_REQUESTS.has(method) && (rescanPending || rescanFailed || unreadableStories.size > 0)) return false;
+      if (EDIT_REQUESTS.has(method)) {
+        if (rescanPending || rescanFailed) return false;
+        if (unreadableStories.size > 0
+          && (RENAME_REQUESTS.has(method) || [...unreadableStories.values()].includes('format'))) return false;
+      }
       return model.initialized && model.isSpindleProject();
     }, resolveRequestUri);
 
@@ -211,7 +218,7 @@ export function startServer(args: string[]): void {
         projectRoot: () => realProjectRoot,
         signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
           ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
-        openDocumentUri,
+        openDocument,
         documentLanguageId: uri => documents.get(uri)?.languageId,
         ...(workspaceEdit?.documentChanges
           ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
@@ -243,6 +250,7 @@ export function startServer(args: string[]): void {
     // Load user-defined macros from project config
     if (Object.keys(projectConfig.macros).length > 0) {
       workspace.macros.loadConfig(projectConfig.macros);
+      startupSchemaErrors = workspace.macros.configuredSchemaErrors();
       console.error('[spindle-lsp] loaded config macros:', Object.keys(projectConfig.macros).length);
     }
 
@@ -324,7 +332,15 @@ export function startServer(args: string[]): void {
     void Promise.all([manifestWatcher, previous]).then(([, registration]) => registration?.dispose());
   }
 
+  function showSchemaErrors(errors: string[]): void {
+    if (errors.length === 0) return;
+    void connection.sendNotification(ShowMessageNotification.type, {
+      type: MessageType.Error, message: errors.join('\n'),
+    }).catch(() => { /* The client may already have disconnected. */ });
+  }
+
   connection.onInitialized(() => {
+    showSchemaErrors(startupSchemaErrors);
     if (startupWarning) {
       void connection.sendNotification(ShowMessageNotification.type, {
         type: MessageType.Warning, message: startupWarning,
@@ -352,6 +368,15 @@ export function startServer(args: string[]): void {
   });
 
   // --- Document synchronization ---
+
+  function openDocument(uri: string): TextDocument | undefined {
+    const identity = documentIdentities.get(uri) ?? sourceIdentity(uri);
+    let editor: string | undefined;
+    for (const [candidate, target] of documentIdentities) {
+      if (target === identity) editor = candidate;
+    }
+    return editor === undefined ? undefined : documents.get(editor);
+  }
 
   function openDocumentUri(uri: string): string | undefined {
     const editor = editorUris.get(documentIdentities.get(uri) ?? sourceIdentity(uri));
@@ -408,7 +433,7 @@ export function startServer(args: string[]): void {
     if (isInOtherWorkspace(target ?? realDirectory, realWorkspaceRoot, true)) return false;
     if (compilerPaths?.has(target ?? fsPath)) return true;
     if (compilerContextPaths.has(target ?? fsPath)) return false;
-    if (compilerPaths && (isTweeFile(fsPath) || isMacroSource(fsPath))) return false;
+    if (compilerPaths) return false;
     if (realDirectory !== directory && isWithin(directory, workspaceRoot)
       && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
     return findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
@@ -427,8 +452,15 @@ export function startServer(args: string[]): void {
       && belongsToModel(fsPath);
   }
 
+  function isModelDocument(doc: TextDocument): boolean {
+    const path = uriToFsPath(doc.uri);
+    if (!belongsToModel(path)) return false;
+    if (!isAbsolute(path)) return isTweeLanguage(doc.languageId);
+    return compilerPaths !== undefined || isTweeFile(path) || isMacroSource(path) || isTweeLanguage(doc.languageId);
+  }
+
   function syncEditorDocument(doc: TextDocument, identity: string): void {
-    if (!belongsToModel(uriToFsPath(doc.uri))) return;
+    if (!isModelDocument(doc)) return;
     const previous = editorUris.get(identity) ?? identity;
     if (previous !== doc.uri && workspace.documents.has(previous)) workspace.documents.close(previous);
     editorUris.set(identity, doc.uri);
@@ -459,7 +491,11 @@ export function startServer(args: string[]): void {
         textDocument.version,
       );
       documents.set(textDocument.uri, updated);
-      syncEditorDocument(updated, documentIdentities.get(updated.uri)!);
+      const identity = documentIdentities.get(updated.uri)!;
+      // Keep the last changed buffer last, even when it is outside the story model.
+      documentIdentities.delete(updated.uri);
+      documentIdentities.set(updated.uri, identity);
+      syncEditorDocument(updated, identity);
     }
   });
 
@@ -470,7 +506,7 @@ export function startServer(args: string[]): void {
     if (!identity || editorUris.get(identity) !== textDocument.uri) return;
 
     const otherEditor = [...documents.values()].find(doc =>
-      documentIdentities.get(doc.uri) === identity && belongsToModel(uriToFsPath(doc.uri)),
+      documentIdentities.get(doc.uri) === identity && isModelDocument(doc),
     );
     if (otherEditor) {
       syncEditorDocument(otherEditor, identity);
@@ -490,13 +526,16 @@ export function startServer(args: string[]): void {
 
   function readDiskSource(uri: string, fsPath: string): string | undefined {
     unreadableStories.delete(uri);
+    const story = isStorySource(fsPath);
     try {
-      return isStorySource(fsPath)
-        ? readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject))
-        : readRegularFile(fsPath);
+      if (!story) return readRegularFile(fsPath);
+      const text = readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject));
+      // A skipped source can still contain references the compiler will load.
+      if (text === undefined) unreadableStories.set(uri, 'references');
+      return text;
     } catch (error) {
-      if (isStorySource(fsPath)) {
-        unreadableStories.add(uri);
+      if (story) {
+        unreadableStories.set(uri, 'format');
         console.error('[spindle-lsp]', error);
       }
     }
@@ -520,6 +559,7 @@ export function startServer(args: string[]): void {
     try {
       const projectConfig = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
       workspace.macros.loadConfig(projectConfig.macros);
+      showSchemaErrors(workspace.macros.configuredSchemaErrors());
       console.error('[spindle-lsp] reloaded config macros:', Object.keys(projectConfig.macros).length);
     } catch (err) {
       // Keep the previous config (e.g. file saved mid-edit with a syntax error)
@@ -557,11 +597,12 @@ export function startServer(args: string[]): void {
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
         const identity = documentIdentities.get(uri);
-        if (identity ? belongsToModel(path) : canDiscoverWorkspaceFile(path)) continue;
+        const editor = documents.get(uri);
+        if (editor ? isModelDocument(editor) : canDiscoverWorkspaceFile(path)) continue;
         if (identity) editorUris.delete(identity);
         workspace.documents.close(uri);
       }
-      for (const uri of unreadableStories) {
+      for (const uri of unreadableStories.keys()) {
         if (!canDiscoverWorkspaceFile(uriToFsPath(uri))) unreadableStories.delete(uri);
       }
       for (const doc of documents.values()) {
