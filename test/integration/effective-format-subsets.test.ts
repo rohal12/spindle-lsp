@@ -438,6 +438,9 @@ it('validates only effective imported HTML markup, including HTML-only stories (
       expect.objectContaining({ code: 'SP300', file: 'base.html' }),
     ]));
   });
+  const mixed = cli('check', 'base.html', 'story.tw');
+  expect(mixed.status, mixed.stderr).toBe(2);
+  expect(mixed.stderr).toContain('Selection mixes compiler-selected story sources with drafts');
   writeFileSync(config, '{"sources":["base.html","story.tw"]}');
   const replaced = cli('check', '--format=json');
   expect(replaced.status, replaced.stdout).toBe(0);

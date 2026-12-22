@@ -83,10 +83,11 @@ export async function resolveBatchProject(
   const compilerSources = compilerProject?.sources;
   if (compilerSources) {
     const macroAliases = new Set([...selectedPaths].filter(([, path]) => isMacroSource(path)).map(([file]) => file));
-    const drafts = files.some(file => !compilerSources.has(file) && !isCompilerHtmlSource(compilerProject, file)
+    const htmlSources = new Set(files.filter(file => isCompilerHtmlSource(compilerProject, file)));
+    const drafts = files.some(file => !compilerSources.has(file) && !htmlSources.has(file)
       && (isTweeFile(file) || (!macroAliases.has(file) && !isMacroSource(file))));
     if (drafts) {
-      if (files.some(file => compilerSources.get(file) === 'story')) {
+      if (htmlSources.size || files.some(file => compilerSources.get(file) === 'story')) {
         throw new Error('Selection mixes compiler-selected story sources with drafts. Select them separately.');
       }
       return { root, standalone: true };
@@ -123,9 +124,8 @@ export async function resolveInputTargets(
   const targets = new Map<string, string>();
   const sourceType = (path: string) => isTweeFile(path) ? 'story' : isMacroSource(path) ? 'macro' : undefined;
   for (const [target, path] of entries) {
-    const kind = compilerSources?.get(target);
-    if (tweeOnly && (kind ? kind !== 'story' : !isTweeFile(path) || !isTweeFile(target)
-      || isCompilerHtmlSource(project.compilerProject, target))) {
+    const kind = compilerSources?.get(target) ?? (isCompilerHtmlSource(project.compilerProject, target) ? 'html' : undefined);
+    if (tweeOnly && (kind ? kind !== 'story' : !isTweeFile(path) || !isTweeFile(target))) {
       throw new Error(`Expected a .tw or .twee file: ${path}`);
     }
     const previous = targets.get(target);

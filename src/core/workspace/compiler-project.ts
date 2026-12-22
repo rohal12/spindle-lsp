@@ -131,6 +131,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       if (isTweeFile(file) && !sources.has(identity)) {
         sources.set(identity, 'story');
         sourcePaths.set(identity, resolve(file));
+        if (media.length) mediaStoryNames.set(identity, []);
       }
     }
     project.sources = sources;

@@ -1539,10 +1539,11 @@ describe('Integration: LSP server over stdio', () => {
   it('refreshes generated media completions and broken links after unsaved collisions (#531)', async () => {
     const story = ':: StoryVariables\n:: Start\n[[bell]] [[bell 2]]\n';
     const dir = makeTempWorkspace({
-      'twee-ts.config.json': '{"sources":["bell.svg","story.tw"]}',
+      'twee-ts.config.json': '{"sources":["bell.svg","story.tw","new.tw"]}',
       'story.tw': story,
       'bell.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
     });
+    writeFileSync(join(dir, 'new.tw'), Buffer.from([0xff]));
     const session = await startLsp(dir);
     const uri = uriFor(dir, 'story.tw');
     const labels = async () => (await session.conn.sendRequest<CompletionItem[]>('textDocument/completion', {
@@ -1560,6 +1561,8 @@ describe('Integration: LSP server over stdio', () => {
     await didChangeFull(session, uri, 3, story);
     expect(await labels()).not.toContain('bell 2');
     await session.waitForDiagnostics(uri, hasCode('SP300'), before);
+    await didOpen(session, uriFor(dir, 'new.tw'), ':: bell\n');
+    expect(await labels()).toContain('bell 2');
   });
 
   it('watches compiler-selected alias targets outside the source globs (#519)', async () => {
