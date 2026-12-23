@@ -169,6 +169,145 @@ it.each([
   expect(cli('format', '--check', 'story.tw').stderr).toContain(skipped);
 });
 
+it('withholds writes when a configured directory disappears and recovers when it returns (#544)', () => {
+  const source = '::  Start\n';
+  const metadataDir = join(directory, 'metadata');
+  const story = join(directory, 'story.tw');
+  writeFileSync(story, source);
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["metadata","story.tw"]}');
+  const restoreMetadata = () => {
+    mkdirSync(metadataDir);
+    writeFileSync(join(metadataDir, 'format.tw'), metadata('SugarCube'));
+  };
+  restoreMetadata();
+  expect(cli('format', '--check').stderr).toContain(skipped);
+  rmSync(metadataDir, { recursive: true });
+  for (const args of [[], ['--check']]) {
+    const result = cli('format', ...args);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain(`Cannot determine the story format: ${metadataDir}`);
+  }
+  expect(readFileSync(story, 'utf8')).toBe(source);
+  restoreMetadata();
+  expect(cli('format', '--check').stderr).toContain(skipped);
+});
+
+it('reports unavailable compiler inputs even when the default selection is empty (#545)', async () => {
+  const config = join(directory, 'twee-ts.config.json');
+  writeFileSync(config, '{"sources":["missing.tw"]}');
+  for (const args of [['check', '--format=json'], ['format', '--check']]) {
+    const result = cli(...args);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain('missing.tw');
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_check', 'spindle_format', 'spindle_format_check']) {
+      const result = await client.callTool({ name, arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('missing.tw');
+    }
+  });
+  writeFileSync(config, '{"sources":["."]}');
+  expect(cli('check', '--format=json').status).toBe(0);
+  expect(cli('format', '--check').status).toBe(0);
+});
+
+it('reports startup diagnostics on the selected chapter, retaining authored locations in a full check (#546–#548)', async () => {
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["meta.tw","replacement.tw","chapter.tw"]}');
+  const original = ':: StoryData\n{"format":"Spindle","ifid":"invalid"}\n:: Start\n';
+  const source = join(directory, 'meta.tw');
+  const chapter = pathToFileURL(join(directory, 'chapter.tw')).href;
+  writeFileSync(source, original);
+  writeFileSync(join(directory, 'replacement.tw'), metadata('Spindle', '0.59.0'));
+  writeFileSync(join(directory, 'chapter.tw'), ':: Hall\n');
+  const report = (...files: string[]) => {
+    const result = cli('check', '--format=json', ...files);
+    expect(result.status, result.stderr).toBe(1);
+    return JSON.parse(result.stdout).files;
+  };
+  const [{ uri, diagnostics }] = report('chapter.tw');
+  expect(uri).toBe(chapter);
+  expect(diagnostics).toEqual(expect.arrayContaining([
+    expect.objectContaining({ code: 'SP001' }),
+    expect.objectContaining({ code: 'SP202' }),
+    expect.objectContaining({ code: 'SP003', message: expect.stringContaining(source) }),
+  ]));
+
+  writeFileSync(source, original + ':: StoryVariables\n$points =\n');
+  expect(report('chapter.tw')).toEqual([{
+    uri: chapter,
+    diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'SP207', message: expect.stringContaining(source) }),
+    ]),
+  }]);
+  const full = report();
+  const startupErrors = full.flatMap((file: { uri: string; diagnostics: { code: string; range: unknown }[] }) =>
+    file.diagnostics.filter(d => ['SP003', 'SP207'].includes(d.code)).map(d => [file.uri, d.code]));
+  expect(startupErrors).toEqual([
+    [pathToFileURL(source).href, 'SP003'],
+    [pathToFileURL(source).href, 'SP207'],
+  ]);
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'chapter.tw' } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ file: 'chapter.tw', code: 'SP003', message: expect.stringContaining(source) }),
+      expect.objectContaining({ file: 'chapter.tw', code: 'SP207', message: expect.stringContaining(source) }),
+    ]));
+  });
+});
+
+it('checks compiler-selected HTML in directory and glob selections alongside unrelated HTML (#549)', async () => {
+  mkdirSync(join(directory, 'src'));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["src"],"exclude":["**/guide.html"]}');
+  writeFileSync(join(directory, 'src', 'guide.html'), '<html>Unrelated documentation</html>');
+  const file = join('src', 'base.html');
+  writeFileSync(join(directory, file), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + '<tw-passagedata pid="1" name="Start">{if true}</tw-passagedata>'
+    + '<tw-passagedata pid="2" name="StoryVariables"></tw-passagedata></tw-storydata>');
+  const patterns = ['src', 'src/*.html'];
+  for (const pattern of patterns) {
+    const result = cli('check', '--format=json', pattern);
+    expect(result.status, result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout).files).toEqual([{
+      uri: pathToFileURL(join(directory, file)).href,
+      diagnostics: [expect.objectContaining({ code: 'SP101' })],
+    }]);
+  }
+  await withMcp(async client => {
+    for (const path of patterns) {
+      const result = await client.callTool({ name: 'spindle_check', arguments: { path } });
+      expect(result.isError).toBeFalsy();
+      expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual([
+        expect.objectContaining({ file, code: 'SP101' }),
+      ]);
+    }
+  });
+});
+
+it('checks configured arguments and widget-library includes against effective HTML imports (#550, #551)', () => {
+  writeFileSync(join(directory, 'spindle.config.json'), '{"macros":{"custom":{"parameters":["number"]}}}');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["base.html","chapter.tw"]}');
+  writeFileSync(join(directory, 'base.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + '<tw-passagedata pid="1" name="Start">{custom "text"}</tw-passagedata>'
+    + '<tw-passagedata pid="2" name="StoryVariables"></tw-passagedata>'
+    + '<tw-passagedata pid="3" name="Library" tags="widget">{widget "echo" @value}{print @value}{/widget}</tw-passagedata>'
+    + '</tw-storydata>');
+  const chapter = join(directory, 'chapter.tw');
+  const content = ':: Chapter\n{include "Library"}\n';
+  writeFileSync(chapter, content);
+  const result = cli('check', '--format=json', 'chapter.tw');
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout).files[0].diagnostics).toEqual(expect.arrayContaining([
+    expect.objectContaining({ code: 'SP109', message: expect.stringMatching(/Start in .*base\.html: .*custom/) }),
+    expect.objectContaining({ code: 'SP302', message: expect.stringContaining('{echo}') }),
+  ]));
+  writeFileSync(chapter, content + ':: Start\nReady\n:: Library\nOrdinary content\n');
+  const replaced = cli('check', '--format=json', 'chapter.tw');
+  expect(replaced.status, replaced.stderr).toBe(0);
+  expect(replaced.stdout).not.toMatch(/SP109|SP302/);
+});
+
 it('uses compiler sources for implicit CLI and MCP selections, including case-variant Twee files (#479, #482)', async () => {
   mkdirSync(join(directory, 'src'));
   writeFileSync(join(directory, 'src', 'story.tw'), '::  Start\n{unknownMacro}\n[[Hall]]\n');
@@ -432,6 +571,7 @@ it.each([false, true])('reports an omitted imported start with compiler override
     const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'story.tw' } });
     expect(result.isError).toBeFalsy();
     expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual([
+      expect.objectContaining({ file: 'story.tw', code: 'SP202' }),
       expect.objectContaining({ file: 'story.tw', code: 'SP004', message }),
     ]);
   });

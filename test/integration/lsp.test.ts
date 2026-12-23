@@ -1649,7 +1649,8 @@ describe('Integration: LSP server over stdio', () => {
     const after = session.publishes.length;
     rmSync(shared, { recursive: true });
     await watchedFileChanged(session, pathToFileURL(shared).href, 3);
-    await session.waitForDiagnostics(uri, hasCode('SP100'), after);
+    await session.waitForDiagnostics(uri, items => items.length === 0, after);
+    expect(session.errors).toEqual([expect.stringContaining(shared)]);
 
     const beforeCreate = session.publishes.length;
     mkdirSync(shared);
@@ -1943,12 +1944,12 @@ describe('Integration: LSP server over stdio', () => {
     expect(await documentSymbolNames(session, uri)).toEqual(['Unsaved']);
   });
 
-  it.each(['z-foreign', 'a-project-extra'])('removes a closed external story in %s and restores Spindle features (#373)', async sibling => {
-    const parent = makeTempWorkspace();
+  it.each(['z-foreign', 'a-project-extra'])('removes a closed editor-only story in %s and restores Spindle features (#373)', async sibling => {
+    const parent = makeTempWorkspace({ 'package.json': '{}' });
     const dir = join(parent, 'a-project');
-    const external = join(parent, sibling);
+    const external = join(parent, sibling, 'build');
     mkdirSync(dir);
-    mkdirSync(external);
+    mkdirSync(external, { recursive: true });
     const story = ':: StoryData\n{"format":"Spindle"}\n:: StoryVariables\n:: Start\nHello\n';
     const foreign = ':: StoryData\n{"format":"SugarCube"}\n:: ForeignOnly\nHello\n';
     writeFileSync(join(dir, 'story.tw'), story);
@@ -1971,11 +1972,11 @@ describe('Integration: LSP server over stdio', () => {
     }
   });
 
-  it.each(['declared sibling', 'declared nested folder', 'independent nested project'])(
-    'keeps navigation and rename in the selected root with a %s (#423, #425)', async kind => {
+  it.each(['declared sibling', 'declared nested folder', 'independent nested project', 'unrelated unmarked sibling'])(
+    'keeps navigation and rename in the selected root with a %s (#423, #425, #552)', async kind => {
       const dir = makeTempWorkspace({ 'story.tw': ':: Start\n[[Lobby]]\n:: Lobby\nLocal\n', 'package.json': '{}' });
-      const nested = kind !== 'declared sibling';
       const independent = kind === 'independent nested project';
+      const nested = independent || kind === 'declared nested folder';
       const other = nested ? join(dir, 'nested') : makeTempWorkspace();
       if (nested) mkdirSync(other);
       const foreign = ':: Start\n[[Lobby]]\n:: Lobby\nOther\n';
@@ -1983,7 +1984,7 @@ describe('Integration: LSP server over stdio', () => {
       if (independent) writeFileSync(join(other, 'package.json'), '{}');
       const localUri = uriFor(dir, 'story.tw');
       const foreignUri = uriFor(other, 'story.tw');
-      const session = await startLsp(dir, {}, {}, independent ? undefined : [dir, other]);
+      const session = await startLsp(dir, {}, {}, kind.startsWith('declared') ? [dir, other] : undefined);
       const at = { textDocument: { uri: localUri }, position: { line: 1, character: 4 } };
       const verify = async () => {
         const definition = await session.conn.sendRequest<Location>('textDocument/definition', at);
@@ -2001,6 +2002,51 @@ describe('Integration: LSP server over stdio', () => {
       await verify();
     },
   );
+
+  it('keeps external compiler members in passage rename (#552)', async () => {
+    const dir = makeTempWorkspace({ 'story.tw': ':: Start\n[[Lobby]]\n:: Lobby\n' });
+    const external = makeTempWorkspace({ 'story.tw': ':: Chapter\n[[Lobby]]\n' });
+    writeFileSync(join(dir, 'twee-ts.config.json'), JSON.stringify({ sources: ['story.tw', join(external, 'story.tw')] }));
+    const localUri = uriFor(dir, 'story.tw');
+    const foreignUri = uriFor(external, 'story.tw');
+    const session = await startLsp(dir);
+    await didOpen(session, foreignUri, ':: Chapter\n[[Lobby]]\n');
+    const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri: localUri }, position: { line: 1, character: 4 }, newName: 'Room',
+    });
+    expect(rename.changes).toMatchObject({
+      [localUri]: [{ newText: 'Room' }, { newText: 'Room' }],
+      [foreignUri]: [{ newText: 'Room' }],
+    });
+  });
+
+  it('clears stale results on compiler scan failure and restores live buffers on recovery (#553)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["a.tw","b.tw"]}',
+      'a.tw': ':: Start\n',
+      'b.tw': ':: Other\n{if true}\n',
+    });
+    const session = await startLsp(dir);
+    const local = uriFor(dir, 'a.tw');
+    const removed = uriFor(dir, 'b.tw');
+    const symbols = () => session.conn.sendRequest<SymbolInformation[] | null>('workspace/symbol', { query: '' });
+    await didOpen(session, local, ':: Live\n');
+    expect((await symbols())?.map(s => s.name)).toContain('Other');
+    await session.waitForDiagnostics(removed, hasCode('SP101'), 0);
+
+    const before = session.publishes.length;
+    writeFileSync(join(dir, 'twee-ts.config.json'), '{"sources":["a.tw","missing.tw"]}');
+    await watchedFileChanged(session, uriFor(dir, 'twee-ts.config.json'), 2);
+    await expect.poll(() => session.errors).toEqual([expect.stringContaining('missing.tw')]);
+    expect(await symbols()).toBeNull();
+    await session.waitForDiagnostics(removed, diagnostics => diagnostics.length === 0, before);
+    await didChangeFull(session, local, 2, ':: Updated\n');
+    expect(await symbols()).toBeNull();
+
+    writeFileSync(join(dir, 'missing.tw'), ':: Recovered\n');
+    await watchedFileChanged(session, uriFor(dir, 'missing.tw'), 1);
+    await expect.poll(async () => (await symbols())?.map(s => s.name).sort()).toEqual(['Recovered', 'Updated']);
+  });
 
   it('loads stories when a linked workspace folder belongs to a marked project (#425)', async () => {
     const dir = makeTempWorkspace({ 'package.json': '{}' });
