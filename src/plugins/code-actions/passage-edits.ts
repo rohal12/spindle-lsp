@@ -4,6 +4,7 @@ import type { Range } from '../../core/types.js';
 import type { DocumentMarkup, PassageMarkup } from '../../core/markup/passage-markup.js';
 import { documentPassageRefs, encodeEnclosingMarkup, type PassageRef } from '../../core/markup/passage-refs.js';
 import { positionToOffset } from '../../core/text.js';
+import { createsPassageBoundary } from '../../core/parsing/passage-parser.js';
 import { encodeStringLiteralBody } from '../../core/parsing/js-string-literal.js';
 import { encodePassageRefName } from '../rename.js';
 
@@ -43,7 +44,7 @@ export class PassageNameEditor {
   private readonly refs = new Map<PassageMarkup, Array<Located & { ref: PassageRef }>>();
   private readonly states = new Map<PassageMarkup, ValidationState>();
 
-  constructor(private readonly markup: DocumentMarkup | undefined, private remaining: number) {
+  constructor(private readonly markup: DocumentMarkup | undefined, private remaining: number, private readonly twee2Compat: boolean) {
     if (!markup) return;
     for (const [order, ref] of documentPassageRefs(markup).entries()) {
       const entries = this.refs.get(ref.passage) ?? [];
@@ -89,6 +90,7 @@ export class PassageNameEditor {
       if (size > this.remaining) return 'deferred';
       this.remaining -= size;
       const rewritten = passage.content.slice(0, from) + newText + passage.content.slice(to);
+      if (createsPassageBoundary(passage.content, rewritten, this.twee2Compat)) continue;
       const after = passagePieces(rewritten, markup.context.macros).filter(piece => piece.kind !== 'text');
       if (after.length === state.signatures.length
         && after.every((piece, index) => identity(piece) === (index === changed ? expected : state.signatures[index]))) {

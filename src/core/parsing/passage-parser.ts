@@ -10,6 +10,13 @@ export function parseCompilerTwee(text: string, twee2Compat = false) {
   return parseTwee(text, { twee2Compat });
 }
 
+/** A new header can split the body or stop the compiler at a malformed header. */
+export function createsPassageBoundary(original: string, rewritten: string, twee2Compat = false): boolean {
+  const parsed = parseCompilerTwee(rewritten, twee2Compat);
+  return parsed.passages.length > 0 || (parsed.diagnostics.length > 0
+    && parseCompilerTwee(original, twee2Compat).diagnostics.length === 0);
+}
+
 export interface ParsedPassageHeader {
   name: string;
   tags: string[];

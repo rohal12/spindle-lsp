@@ -4,6 +4,7 @@ import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { documentPassageRefs } from '../../src/core/markup/passage-refs.js';
 import { computeRename, prepareRename } from '../../src/plugins/rename.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
+import { computeCodeActions } from '../../src/plugins/code-actions.js';
 
 const uri = 'file:///story.tw';
 let model: WorkspaceModel;
@@ -44,4 +45,27 @@ it('keeps builtin dialog bodies as text even when they start with quotes (#289)'
   const edits = computeRename(uri, { line: 1, character: 4 }, 'Kitchen', model).get(uri)!;
   const output = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 0, text), edits);
   expect(output).toContain('{dialog "Title"}Kitchen{/dialog}');
+});
+
+it('rejects a rename that turns a dialog target into a Twee header (#556)', () => {
+  const text = ':: StoryVariables\n:: Start\n{dialog "Title"}\nOld\n{/dialog}\n:: Old\nHello\n';
+  model = new WorkspaceModel();
+  model.initialize(new Map([[uri, text]]));
+  expect(computeDiagnostics(uri, model)).toEqual([]);
+  expect(() => computeRename(uri, { line: 5, character: 4 }, ':: Next', model))
+    .toThrow(/would change the Twee passage boundaries/);
+});
+
+it('offers a dialog spelling fix only when the target stays inside its passage (#556)', () => {
+  model = new WorkspaceModel();
+  const story = ':: StoryVariables\n:: Start\n{dialog "Title"}\n: Next\n{/dialog}\n:: :: Next\nHello\n';
+  model.initialize(new Map([[uri, story]]));
+  const fixes = () => {
+    const broken = computeDiagnostics(uri, model).filter(diagnostic => diagnostic.code === 'SP300');
+    expect(broken).toHaveLength(1);
+    return computeCodeActions(uri, broken, model).map(action => action.title);
+  };
+  expect(fixes()).not.toContain("Change to ':: Next'");
+  model.documents.update(uri, story.replace('\n: Next\n', '\n  : Next\n'));
+  expect(fixes()).toContain("Change to ':: Next'");
 });

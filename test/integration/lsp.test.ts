@@ -2232,6 +2232,43 @@ describe('Integration: LSP server over stdio', () => {
     expect(await format()).toEqual([expect.objectContaining({ newText: ':: Start\nLeave this\n' })]);
   });
 
+  it('clears Spindle diagnostics and analysis while a source prevents format detection (#559)', async () => {
+    const dir = makeTempWorkspace({
+      'package.json': '{}',
+      'start.tw': ':: StoryVariables\n:: Start\n{unknownMacro}\n',
+    });
+    const uri = uriFor(dir, 'start.tw');
+    const metaUri = uriFor(dir, 'meta.tw');
+    const metaPath = join(dir, 'meta.tw');
+    const metadata = (format: string) => `:: StoryData\n{"format":"${format}"}\n:: Credits\n`;
+    const invalid = Buffer.from(metadata('SugarCube') + 'Café\n', 'latin1');
+    writeFileSync(metaPath, invalid);
+
+    const session = await startLsp(dir);
+    const symbols = () => session.conn.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
+    expect(await symbols()).toBeNull();
+    expect(await session.waitForDiagnostics(uri, () => true)).toEqual([]);
+    expect(session.errors).toEqual([expect.stringContaining(`Cannot determine the story format: ${metaPath}`)]);
+
+    let from = session.publishes.length;
+    writeFileSync(metaPath, metadata('Spindle'));
+    await watchedFileChanged(session, metaUri, 2);
+    await session.waitForDiagnostics(uri, hasCode('SP100'), from);
+    expect(await symbols()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Start' })]));
+
+    from = session.publishes.length;
+    writeFileSync(metaPath, invalid);
+    await watchedFileChanged(session, metaUri, 2);
+    await session.waitForDiagnostics(uri, diagnostics => diagnostics.length === 0, from);
+    expect(await symbols()).toBeNull();
+
+    from = session.publishes.length;
+    writeFileSync(metaPath, metadata('SugarCube'));
+    await watchedFileChanged(session, metaUri, 2);
+    await session.waitForDiagnostics(uri, diagnostics => diagnostics.length === 0, from);
+    expect(await symbols()).toBeNull();
+  });
+
   it('refuses partial renames while a compiler story source is skipped (#524)', async () => {
     const dir = makeTempWorkspace({
       'twee-ts.config.json': '{"sources":["story.tw","legacy.tw"]}',

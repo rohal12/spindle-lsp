@@ -26,7 +26,7 @@ import type { SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js'
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
 import {
-  COMPILER_CONFIG_FILENAME, COMPILER_SCRIPT_GLOB, isCompilerScript, readCompilerProject, TWEE_SOURCE_GLOB,
+  COMPILER_CONFIG_FILENAME, COMPILER_SCRIPT_GLOB, compilerFormatError, isCompilerScript, readCompilerProject, TWEE_SOURCE_GLOB,
   usesTwee2, type CompilerProject, type CompilerSources,
 } from '../core/workspace/compiler-project.js';
 import { spindleWorkspaceManifests, unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
@@ -203,8 +203,7 @@ export function startServer(args: string[]): void {
       if (scanError) return false;
       if (EDIT_REQUESTS.has(method)) {
         if (rescanPending) return false;
-        if (unreadableStories.size > 0
-          && (RENAME_REQUESTS.has(method) || [...unreadableStories.values()].includes('format'))) return false;
+        if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method)) return false;
       }
       if (!model.initialized || !model.isSpindleProject()) return false;
       await model.refreshMediaDestinations();
@@ -235,9 +234,13 @@ export function startServer(args: string[]): void {
       // the name of another format changes
       if (format.isSpindle === spindle) return;
       spindle = format.isSpindle;
-      console.error(format.isSpindle
-        ? '[spindle-lsp] story format is Spindle; language features enabled'
-        : `[spindle-lsp] story format "${format.name}" is not Spindle; language features disabled`);
+      if (format.isSpindle) {
+        console.error('[spindle-lsp] story format is Spindle; language features enabled');
+      } else if (format.name !== undefined) {
+        console.error(`[spindle-lsp] story format "${format.name}" is not Spindle; language features disabled`);
+      } else {
+        console.error('[spindle-lsp] story format undetermined; language features disabled');
+      }
       // Ask the client to re-request what it caches for open documents
       // (diagnostics are republished by the diagnostics plugin)
       const requests = [
@@ -474,6 +477,7 @@ export function startServer(args: string[]): void {
     editorUris.set(identity, doc.uri);
     unreadableStories.delete(identity);
     workspace.documents.update(doc.uri, doc.getText(), doc.version);
+    updateFormatContext();
   }
 
   connection.onDidOpenTextDocument(({ textDocument }) => {
@@ -533,6 +537,7 @@ export function startServer(args: string[]): void {
   }
 
   function readDiskSource(uri: string, fsPath: string): string | undefined {
+    const previous = unreadableStories.get(uri);
     unreadableStories.delete(uri);
     const story = isStorySource(fsPath);
     try {
@@ -544,9 +549,14 @@ export function startServer(args: string[]): void {
     } catch (error) {
       if (story) {
         unreadableStories.set(uri, 'format');
+        if (previous !== 'format') showError((error as Error).message);
         console.error('[spindle-lsp]', error);
       }
     }
+  }
+
+  function updateFormatContext(): void {
+    workspace.setFormatContextAvailable(![...unreadableStories.values()].includes('format'));
   }
 
   /** Refresh discoverable disk sources and drop deleted, excluded or unreadable files. */
@@ -560,6 +570,7 @@ export function startServer(args: string[]): void {
     } else if (workspace.documents.has(uri)) {
       workspace.documents.close(uri);
     }
+    updateFormatContext();
   }
 
   /** Re-read the project config and replace the user macro overrides. */
@@ -602,7 +613,8 @@ export function startServer(args: string[]): void {
         .filter(([path]) => !compilerPaths?.has(path))
         .flatMap(([path, selected]) => [path, selected]));
       watchCompilerSources();
-      if (project?.formatError) throw project.formatError;
+      const formatError = compilerFormatError(project);
+      if (formatError) throw formatError;
       scanError = undefined;
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
@@ -628,6 +640,7 @@ export function startServer(args: string[]): void {
         else if (workspace.initialized) workspace.documents.update(uri, text);
         else initialContents.set(uri, text);
       }
+      updateFormatContext();
       workspace.setCompilerProject(project);
       if (!workspace.initialized) {
         console.error('[spindle-lsp] scanned', initialContents.size, 'files from root:', realProjectRoot ?? 'undefined');

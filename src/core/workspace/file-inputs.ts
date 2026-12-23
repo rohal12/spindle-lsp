@@ -1,10 +1,19 @@
 import { realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
+import { Minimatch } from 'minimatch';
 import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin } from './macro-sources.js';
-import { isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
+import { compilerFormatError, isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
+
+const globOptions = { magicalBraces: true, windowsPathsNoEscape: sep === '\\' };
+
+interface FileSelection {
+  files: string[];
+  directory?: string;
+  glob?: string;
+}
 
 /**
  * Existing files are literal, even when their names contain glob syntax or
@@ -14,35 +23,49 @@ import { readRegularFile } from './regular-files.js';
 export async function resolveFiles(
   pattern: string, cwd: string, tweeOnly = false, includeHtml?: (file: string) => Promise<boolean>,
 ): Promise<string[]> {
-  const windowsPathsNoEscape = sep === '\\';
-  const magic = hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape });
-  const unescaped = magic ? pattern : unescape(pattern, { windowsPathsNoEscape });
+  const selection = await discoverSelection(pattern, cwd, includeHtml !== undefined);
+  return filterDiscoveredFiles(selection, tweeOnly, includeHtml);
+}
+
+async function discoverSelection(pattern: string, cwd: string, includeHtml: boolean): Promise<FileSelection> {
+  const magic = hasMagic(pattern, globOptions);
+  const unescaped = magic ? pattern : unescape(pattern, globOptions);
   const literalPaths = new Set([pattern, unescaped]);
   for (const path of literalPaths) {
     const literal = resolve(cwd, path);
     try {
       const stat = statSync(literal);
-      if (stat.isFile()) return [literal];
+      if (stat.isFile()) return { files: [literal] };
       if (!stat.isDirectory()) throw new Error(`Expected a regular file or directory: ${literal}`);
       // Changing the scan root must not hide excluded ancestor segments.
-      if (isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)) return [];
+      if (isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)) return { files: [] };
       const glob = includeHtml ? `{${TWEE_SOURCE_GLOB},**/*.[hH][tT][mM]{,[lL]}}` : TWEE_SOURCE_GLOB;
-      return filterDiscoveredFiles(await findProjectFiles(literal, glob), false, includeHtml);
+      return { files: await findProjectFiles(literal, glob), directory: literal };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
     }
   }
   if (!magic) throw new Error(`File or directory not found: ${resolve(cwd, unescaped)}`);
-  return filterDiscoveredFiles(await findProjectFiles(cwd, pattern), !tweeOnly, includeHtml);
+  return { files: await findProjectFiles(cwd, pattern), glob: pattern };
 }
 
 async function filterDiscoveredFiles(
-  files: string[], includeMacros: boolean, includeHtml: ((file: string) => Promise<boolean>) | undefined,
+  { files, glob, directory }: FileSelection, tweeOnly: boolean, includeHtml: ((file: string) => Promise<boolean>) | undefined,
 ): Promise<string[]> {
-  const keep = await Promise.all(files.map(file => isTweeFile(file) || (includeMacros && isMacroSource(file))
+  // Literal selections already opted in to checking the exact path.
+  if (!directory && !glob) return files;
+  const selection = await Promise.allSettled(files.map(file => isTweeFile(file) || (glob && !tweeOnly && isMacroSource(file))
     || (includeHtml && isCompilerHtml(file) && includeHtml(file))));
-  return files.filter((_, index) => keep[index]);
+  const selected = files.filter((_, index) => {
+    const result = selection[index];
+    return result.status === 'fulfilled' && result.value;
+  });
+  if (!selected.length) {
+    const failure = selection.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+  return selected;
 }
 
 /** Read in compiler source order before analysis or writes; failures retain their path. */
@@ -125,7 +148,8 @@ export async function resolveInputTargets(
         if (isCompilerHtmlSource(compilerProject, path)) selected.set(path, source);
       }
     }
-    if (selected.size === 0 && compilerProject?.formatError) throw compilerProject.formatError;
+    const formatError = compilerFormatError(compilerProject);
+    if (selected.size === 0 && formatError) throw formatError;
     return { selected, project: { root, compilerProject } };
   }
 
@@ -147,8 +171,18 @@ export async function resolveInputTargets(
     }
     return isCompilerHtmlSource(await loadCompiler(root), file);
   };
-  const entries = (await resolveInputs(patterns, cwd, tweeOnly, tweeOnly ? undefined : includeHtml))
-    .map(path => [realpathSync.native(path), path] as const);
+  const select = tweeOnly ? undefined : includeHtml;
+  const selections = await Promise.all(patterns.map(async pattern => {
+    const selection = await discoverSelection(pattern, cwd, select !== undefined);
+    const files = await filterDiscoveredFiles(selection, tweeOnly, select);
+    return { ...selection, files };
+  }));
+  const entries = [...new Set(selections.flatMap(selection => selection.files))].map(path => [realpathSync.native(path), path] as const);
+  if (!entries.length) {
+    for (const selection of selections) {
+      await verifyEmptySelection(selection, realCwd, loadCompiler);
+    }
+  }
   const selectedPaths = new Map(entries);
   const project = entries.length > 0
     ? await resolveBatchProject([...selectedPaths.keys()], realCwd, entries, loadCompiler)
@@ -178,6 +212,36 @@ export async function resolveInputTargets(
     if (!previous || (!previousType && type)) targets.set(target, path);
   }
   return { selected: targets, project };
+}
+
+async function verifyEmptySelection(selection: FileSelection, cwd: string, loadCompiler: typeof readCompilerProject): Promise<void> {
+  if (selection.directory) {
+    const directory = realpathSync.native(selection.directory);
+    const root = findProjectRoot(directory);
+    const project = await loadCompiler(root);
+    for (const [path, error] of project?.formatErrors ?? []) {
+      if (directory === root || isWithin(path, directory)) throw error;
+    }
+  } else if (selection.glob) {
+    const spelling = globOptions.windowsPathsNoEscape ? selection.glob.replaceAll('\\', '/') : selection.glob;
+    const pattern = spelling.replace(/^(?:\.\/)+/, '');
+    const absolute = isAbsolute(pattern);
+    const matcher = new Minimatch(pattern, { ...globOptions, dot: true, nonegate: true, nocomment: true });
+    const roots = new Set(matcher.set.map(parts => {
+      const magic = parts.findIndex(part => typeof part !== 'string');
+      const prefix = parts.slice(0, magic === -1 ? -1 : magic).join('/');
+      return findProjectRoot(resolve(cwd, absolute ? `${prefix}/` : prefix));
+    }));
+    for (const root of roots) {
+      const project = await loadCompiler(root);
+      for (const [path, error] of project?.formatErrors ?? []) {
+        const candidate = absolute ? path : relative(cwd, path);
+        // Partial matching also covers an unavailable directory that could contain a match.
+        const mayBeDirectory = !isTweeFile(path) && !isCompilerHtml(path);
+        if (matcher.match(candidate.split(sep).join('/'), mayBeDirectory)) throw error;
+      }
+    }
+  }
 }
 
 /** Path relative to `cwd` for files inside it; preserve absolute paths outside it. */

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -59,6 +60,7 @@ export function writeFormattedFile(path: string, original: string, formatted: st
           offset += written;
         }
         fchmodSync(staged, Number(before.mode & 0o777n));
+        if (process.platform === 'linux') preserveExtendedAttributes(fd, staged, path);
       } finally {
         closeSync(staged);
       }
@@ -73,6 +75,18 @@ export function writeFormattedFile(path: string, original: string, formatted: st
     }
   } finally {
     closeSync(fd);
+  }
+}
+
+function preserveExtendedAttributes(source: number, target: number, path: string): void {
+  // Pass the opened inodes to GNU cp so metadata comes from the file we checked.
+  const copy = spawnSync('cp', ['--attributes-only', '--preserve=xattr', '--', '/proc/self/fd/3', '/proc/self/fd/4'], {
+    stdio: ['ignore', 'ignore', 'pipe', source, target],
+    encoding: 'utf8',
+  });
+  if (copy.status !== 0) {
+    const reason = copy.error?.message ?? copy.stderr?.trim() ?? copy.signal;
+    throw new Error(`Cannot preserve extended attributes of ${path} with cp: ${reason}`);
   }
 }
 

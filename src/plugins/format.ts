@@ -1,5 +1,4 @@
 import { splitLines } from '../core/text.js';
-import { createRequire as createFormatRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { TextEdit } from 'vscode-languageserver';
@@ -14,7 +13,7 @@ import { isTweeFile, isTweeLanguage } from '../core/workspace/macro-sources.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
 import { macroTokens } from '../core/markup/tokens.js';
-import { isMarkupPassage, isRuntimePassage, parsePassageHeader } from '../core/parsing/passage-parser.js';
+import { createsPassageBoundary, isMarkupPassage, isRuntimePassage, parsePassageHeader } from '../core/parsing/passage-parser.js';
 import { splitPassages, classifyPassage } from './format/segment.js';
 import { loadPrettier } from './format/prettier-bridge.js';
 
@@ -144,7 +143,6 @@ function dominantEol(text: string): string {
 }
 
 async function formatLf(text: string, options?: FormatOptions): Promise<string> {
-  const { parseTwee } = createFormatRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const isBlock = options?.isBlock ?? buildDefaultIsBlock(text, options?.tagAliases);
   const isDedentingSubMacro = options?.isDedentingSubMacro
     ?? ((name: string) => DEFAULT_DEDENTING.has(name.toLowerCase()));
@@ -188,13 +186,7 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
       isDedentingSubMacro,
       maxLineLength: options?.maxLineLength,
     });
-    // Twee boundaries belong to the compiler, even inside code or markup.
-    // An invalid header can stop parsing before any passage is returned.
-    const parsedBody = body !== passage.body ? parseTwee(body) : undefined;
-    const introducesDiagnostic = parsedBody && parsedBody.diagnostics.length > 0
-      && parseTwee(passage.body).diagnostics.length === 0;
-    const safeBody = parsedBody && (parsedBody.passages.length > 0 || introducesDiagnostic)
-      ? passage.body : body;
+    const safeBody = body !== passage.body && createsPassageBoundary(passage.body, body) ? passage.body : body;
     resultLines.push(safeBody.replace(/\n$/, ''));
   }
 

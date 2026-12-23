@@ -212,6 +212,27 @@ it('reports unavailable compiler inputs even when the default selection is empty
   expect(cli('format', '--check').status).toBe(0);
 });
 
+it('reports missing compiler inputs for empty directory and glob selections (#558)', async () => {
+  mkdirSync(join(directory, 'nested'));
+  writeFileSync(join(directory, 'nested', 'twee-ts.config.json'), '{"sources":["chapter.tw"]}');
+  for (const args of [['check', '--format=json'], ['format', '--check']]) {
+    for (const selector of ['nested', 'nested/**/*.tw', './nested/*.tw']) {
+      const result = cli(...args, selector);
+      expect(result.status, result.stderr).toBe(2);
+      expect(result.stderr).toContain('chapter.tw');
+    }
+    expect(cli(...args, 'nested/appendix-*.tw').status).toBe(0);
+    expect(cli(...args, 'nested/**/*.png').status).toBe(0);
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_check', 'spindle_format_check', 'spindle_format']) {
+      const result = await client.callTool({ name, arguments: { path: 'nested/**/*.tw' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('chapter.tw');
+    }
+  });
+});
+
 it('reports startup diagnostics on the selected chapter, retaining authored locations in a full check (#546–#548)', async () => {
   writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["meta.tw","replacement.tw","chapter.tw"]}');
   const original = ':: StoryData\n{"format":"Spindle","ifid":"invalid"}\n:: Start\n';
@@ -299,6 +320,28 @@ it('reports compiler config failures when discovering an HTML-only selection (#5
   });
 });
 
+it('keeps a healthy story selected when unrelated HTML has an invalid compiler config (#557)', async () => {
+  mkdirSync(join(directory, 'drafts'));
+  writeFileSync(join(directory, 'drafts', 'help.html'), '<html>Unrelated documentation</html>');
+  writeFileSync(join(directory, 'drafts', 'twee-ts.config.json'), '{');
+  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Start\n{if true}\n');
+  for (const selector of ['.', '**/*']) {
+    const result = cli('check', '--format=json', selector);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain('SP101');
+  }
+  for (const selector of ['drafts', 'drafts/*.html']) {
+    const result = cli('check', '--format=json', selector);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain(join('drafts', 'twee-ts.config.json'));
+  }
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: '.' } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result.content)).toContain('SP101');
+  });
+});
+
 it('checks configured arguments and widget-library includes against effective HTML imports (#550, #551)', () => {
   writeFileSync(join(directory, 'spindle.config.json'), '{"macros":{"custom":{"parameters":["number"]}}}');
   writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["base.html","chapter.tw"]}');
@@ -320,6 +363,40 @@ it('checks configured arguments and widget-library includes against effective HT
   const replaced = cli('check', '--format=json', 'chapter.tw');
   expect(replaced.status, replaced.stderr).toBe(0);
   expect(replaced.stdout).not.toMatch(/SP109|SP302/);
+});
+
+it('checks configured macro placement in authored and effective imported passages (#560)', () => {
+  const config = join(directory, 'twee-ts.config.json');
+  writeFileSync(join(directory, 'spindle.config.json'), JSON.stringify({ macros: {
+    outer: { container: true, children: [{ name: 'part', min: 1 }] },
+    part: { parents: ['outer'] },
+  } }));
+  const body = '{outer}{/outer}{part}';
+  const authored = join(directory, 'chapter.tw');
+  const imported = join(directory, 'base.html');
+  writeFileSync(config, '{"sources":["chapter.tw"]}');
+  writeFileSync(authored, `:: StoryVariables\n:: Start\n${body}\n`);
+  const check = (...paths: string[]) => cli('check', '--format=json', ...paths);
+  const first = check('chapter.tw');
+  expect(first.status, first.stderr).toBe(1);
+  const authoredDiagnostics = JSON.parse(first.stdout).files[0].diagnostics;
+  expect(authoredDiagnostics.map((diagnostic: { code: string }) => diagnostic.code).sort()).toEqual(['SP107', 'SP115']);
+
+  writeFileSync(config, '{"sources":["base.html","chapter.tw"]}');
+  writeFileSync(authored, ':: StoryVariables\n');
+  writeFileSync(imported, '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + `<tw-passagedata pid="1" name="Start">${body}</tw-passagedata></tw-storydata>`);
+  const second = check('chapter.tw');
+  expect(second.status, second.stderr).toBe(1);
+  expect(JSON.parse(second.stdout).files).toEqual([{
+    uri: pathToFileURL(authored).href,
+    diagnostics: authoredDiagnostics.map(({ code, message }: { code: string; message: string }) =>
+      expect.objectContaining({ code, message: `Start in ${imported}: ${message}` })),
+  }]);
+
+  writeFileSync(authored, ':: StoryVariables\n:: Start\n{outer}{part}{/outer}\n');
+  const replaced = check('chapter.tw');
+  expect(replaced.status, replaced.stderr).toBe(0);
 });
 
 it('uses compiler sources for implicit CLI and MCP selections, including case-variant Twee files (#479, #482)', async () => {
@@ -923,6 +1000,39 @@ it.each(['cli', 'mcp'])('keeps the original story after a partial write through 
   }
   expect(readFileSync(path, 'utf8')).toBe(original);
   expect(readdirSync(directory).sort()).toEqual(['package.json', 'partial-write.mjs', 'story.tw']);
+});
+
+it.skipIf(process.platform !== 'linux')('preserves extended attributes in CLI and MCP format writes (#561)', async (context) => {
+  const path = join(directory, 'story.tw');
+  const source = '::  Start\n';
+  const python = (script: string) => spawnSync('python3', ['-c', `import os, sys\n${script}`, path], { encoding: 'utf8' });
+  writeFileSync(path, source);
+  const set = python(`try:
+    os.setxattr(sys.argv[1], 'user.comment', bytes.fromhex('004472616674ff'))
+except OSError as error:
+    import errno
+    if error.errno != errno.ENOTSUP:
+        raise
+    sys.exit(77)`);
+  if ((set.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' || set.status === 77) context.skip();
+  expect(set.status, set.stderr).toBe(0);
+  const expectFormattedWithAttribute = () => {
+    expect(readFileSync(path, 'utf8')).toBe(':: Start\n');
+    const get = python("print(os.getxattr(sys.argv[1], 'user.comment').hex())");
+    expect(get.status, get.stderr).toBe(0);
+    expect(get.stdout.trim()).toBe('004472616674ff');
+  };
+
+  const result = cli('format', 'story.tw');
+  expect(result.status, result.stderr).toBe(0);
+  expectFormattedWithAttribute();
+
+  writeFileSync(path, source);
+  await withMcp(async client => {
+    const response = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
+    expect(response.isError, JSON.stringify(response.content)).toBeFalsy();
+  });
+  expectFormattedWithAttribute();
 });
 
 it('checks the target project for an explicit Twee alias (#426)', async () => {

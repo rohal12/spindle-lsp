@@ -16,7 +16,7 @@ import { encodeEnclosingMarkup, importedPassageRefs, passageRefAt, type PassageR
 import type { PassageMarkup } from '../core/markup/passage-markup.js';
 import { encodeStringLiteralBody } from '../core/parsing/js-string-literal.js';
 import { workspaceMacroHeads, macroHeadAt } from '../core/markup/macro-heads.js';
-import { encodePassageName, isReservedPassageName, parseCompilerTwee } from '../core/parsing/passage-parser.js';
+import { createsPassageBoundary, encodePassageName, isReservedPassageName, parseCompilerTwee } from '../core/parsing/passage-parser.js';
 import {
   findPassageRefs,
   findVariableReferences,
@@ -113,7 +113,7 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
       // What each spelling means is the tooling API's to say: read the
       // rewritten passages back before any edit is returned
       for (const [passage, edits] of groupByPassage(refEdits)) {
-        const broken = misreadRewrite(passage, edits, symbol.name, newName);
+        const broken = misreadRewrite(passage, edits, symbol.name, newName, workspace.usesTwee2(passage.doc.uri));
         if (broken) {
           const refUri = refEdits.find(edit => edit.ref === broken)!.uri;
           throw unrepresentable(newName, describeRef(broken)).at(refUri, broken.range);
@@ -508,6 +508,7 @@ function misreadRewrite(
   edits: Array<{ ref: PassageRef; text: string }>,
   oldName: string,
   newName: string,
+  twee2Compat: boolean,
 ): PassageRef | null {
   const parts: string[] = [];
   let cursor = 0;
@@ -517,6 +518,10 @@ function misreadRewrite(
   }
   parts.push(passage.content.slice(cursor));
   const content = parts.join('');
+  if (createsPassageBoundary(passage.content, content, twee2Compat)) {
+    throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: the rewritten reference would change the Twee passage boundaries.`)
+      .at(passage.doc.uri, passage.passage.nameRange);
+  }
   const before = passage.pieces.map(piece => signature(piece, name => (name === oldName ? newName : name)));
   const after = passagePieces(content, passage.doc.context.macros).map(piece => signature(piece, name => name));
   const at = before.findIndex((sig, index) => sig !== after[index]);

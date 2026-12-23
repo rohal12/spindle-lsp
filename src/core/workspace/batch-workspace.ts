@@ -3,6 +3,7 @@ import { WorkspaceModel } from './workspace-model.js';
 import { findConfigRoot, loadConfigFromDisk, type SpindleProjectConfig } from './config-loader.js';
 import { addProjectSources, commonDirectory, isMacroSource, isTweeFile } from './macro-sources.js';
 import { resolveBatchProject, type BatchProject } from './file-inputs.js';
+import { compilerFormatError } from './compiler-project.js';
 
 /** Load selected files with their complete project context for one-shot analysis. */
 export async function createBatchWorkspace(
@@ -14,7 +15,8 @@ export async function createBatchWorkspace(
 ): Promise<WorkspaceModel> {
   const { root, compilerProject, standalone } = options?.project
     ?? await resolveBatchProject(files, cwd, options?.selectedPaths);
-  if (compilerProject?.formatError) throw compilerProject.formatError;
+  const formatError = compilerFormatError(compilerProject);
+  if (formatError) throw formatError;
   const commonDir = compilerProject ? root : commonDirectory(files);
   const config = projectConfig ?? loadConfigFromDisk(findConfigRoot(commonDir));
   // An ancestor config must not bypass a nearer project Spindle installation.
