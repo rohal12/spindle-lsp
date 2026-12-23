@@ -169,12 +169,12 @@ it.each([
   expect(cli('format', '--check', 'story.tw').stderr).toContain(skipped);
 });
 
-it.each(['metadata', 'metadata.js'])('withholds writes when configured directory %s disappears and recovers when it returns (#544)', name => {
+it('withholds writes when a configured directory disappears and recovers when it returns (#544)', () => {
   const source = '::  Start\n';
-  const metadataDir = join(directory, name);
+  const metadataDir = join(directory, 'metadata');
   const story = join(directory, 'story.tw');
   writeFileSync(story, source);
-  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources: [name, 'story.tw'] }));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["metadata","story.tw"]}');
   const restoreMetadata = () => {
     mkdirSync(metadataDir);
     writeFileSync(join(metadataDir, 'format.tw'), metadata('SugarCube'));

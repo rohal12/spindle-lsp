@@ -128,7 +128,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       const html = isCompilerHtml(file);
       const twee = isTweeFile(file);
       if (namedInputs.has(identity) && !sourcePaths.has(identity)
-        && ((level === 'warning' && (html || twee)) || !isRegularFile(file))) {
+        && ((level === 'warning' && (html || twee)) || (!isCompilerScript(file) && !isRegularFile(file)))) {
         recordFormatError(file, message);
       }
       if (level !== 'error') continue;
