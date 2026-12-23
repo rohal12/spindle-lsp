@@ -140,11 +140,12 @@ export async function resolveInputTargets(
   const includeHtml = async (path: string) => {
     const file = realpathSync.native(path);
     const root = findProjectRoot(dirname(file));
-    for (const candidate of new Set([invokingRoot, root])) {
-      const compiler = await loadCompiler(candidate).catch(() => undefined);
-      if (isCompilerHtmlSource(compiler, file)) return true;
+    if (root !== invokingRoot) {
+      // A separately marked project can still be checked if the invoking project fails to load.
+      const invokingProject = await loadCompiler(invokingRoot).catch(() => undefined);
+      if (isCompilerHtmlSource(invokingProject, file)) return true;
     }
-    return false;
+    return isCompilerHtmlSource(await loadCompiler(root), file);
   };
   const entries = (await resolveInputs(patterns, cwd, tweeOnly, tweeOnly ? undefined : includeHtml))
     .map(path => [realpathSync.native(path), path] as const);

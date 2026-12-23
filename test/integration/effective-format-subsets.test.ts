@@ -169,12 +169,12 @@ it.each([
   expect(cli('format', '--check', 'story.tw').stderr).toContain(skipped);
 });
 
-it('withholds writes when a configured directory disappears and recovers when it returns (#544)', () => {
+it.each(['metadata', 'metadata.js'])('withholds writes when configured directory %s disappears and recovers when it returns (#544)', name => {
   const source = '::  Start\n';
-  const metadataDir = join(directory, 'metadata');
+  const metadataDir = join(directory, name);
   const story = join(directory, 'story.tw');
   writeFileSync(story, source);
-  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["metadata","story.tw"]}');
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources: [name, 'story.tw'] }));
   const restoreMetadata = () => {
     mkdirSync(metadataDir);
     writeFileSync(join(metadataDir, 'format.tw'), metadata('SugarCube'));
@@ -282,6 +282,20 @@ it('checks compiler-selected HTML in directory and glob selections alongside unr
         expect.objectContaining({ file, code: 'SP101' }),
       ]);
     }
+  });
+});
+
+it('reports compiler config failures when discovering an HTML-only selection (#549)', async () => {
+  mkdirSync(join(directory, 'src'));
+  writeFileSync(join(directory, 'src', 'base.html'), '<tw-storydata name="Imported" format="Spindle"></tw-storydata>');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["src"]');
+  const result = cli('check', '--format=json', 'src/*.html');
+  expect(result.status, result.stderr).toBe(2);
+  expect(result.stderr).toContain('twee-ts.config.json');
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'src' } });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('twee-ts.config.json');
   });
 });
 
