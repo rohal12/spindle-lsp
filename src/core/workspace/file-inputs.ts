@@ -3,7 +3,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
 import { Minimatch } from 'minimatch';
 import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin } from './macro-sources.js';
-import { compilerFormatError, isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
+import { COMPILER_CONFIG_FILENAME, compilerFormatError, isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
 
@@ -177,12 +177,10 @@ export async function resolveInputTargets(
     const files = await filterDiscoveredFiles(selection, tweeOnly, select);
     return { ...selection, files };
   }));
-  const entries = [...new Set(selections.flatMap(selection => selection.files))].map(path => [realpathSync.native(path), path] as const);
-  if (!entries.length) {
-    for (const selection of selections) {
-      await verifyEmptySelection(selection, realCwd, loadCompiler);
-    }
+  for (const selection of selections) {
+    if (selection.files.length === 0) await verifyEmptySelection(selection, realCwd, invokingRoot, loadCompiler);
   }
+  const entries = [...new Set(selections.flatMap(selection => selection.files))].map(path => [realpathSync.native(path), path] as const);
   const selectedPaths = new Map(entries);
   const project = entries.length > 0
     ? await resolveBatchProject([...selectedPaths.keys()], realCwd, entries, loadCompiler)
@@ -214,31 +212,49 @@ export async function resolveInputTargets(
   return { selected: targets, project };
 }
 
-async function verifyEmptySelection(selection: FileSelection, cwd: string, loadCompiler: typeof readCompilerProject): Promise<void> {
+async function verifyEmptySelection(
+  selection: FileSelection, cwd: string, invokingRoot: string, loadCompiler: typeof readCompilerProject,
+): Promise<void> {
+  const roots = new Set<string>();
+  const prefixes = new Set<string>();
+  let matches: (path: string) => boolean;
+  let matchesDirectory: (path: string) => boolean;
   if (selection.directory) {
     const directory = realpathSync.native(selection.directory);
-    const root = findProjectRoot(directory);
-    const project = await loadCompiler(root);
-    for (const [path, error] of project?.formatErrors ?? []) {
-      if (directory === root || isWithin(path, directory)) throw error;
-    }
+    roots.add(findProjectRoot(directory));
+    prefixes.add(directory);
+    matches = matchesDirectory = path => isWithin(path, directory);
   } else if (selection.glob) {
     const spelling = globOptions.windowsPathsNoEscape ? selection.glob.replaceAll('\\', '/') : selection.glob;
     const pattern = spelling.replace(/^(?:\.\/)+/, '');
     const absolute = isAbsolute(pattern);
-    const matcher = new Minimatch(pattern, { ...globOptions, dot: true, nonegate: true, nocomment: true });
-    const roots = new Set(matcher.set.map(parts => {
+    const matcher = new Minimatch(pattern, { ...globOptions, dot: true, nonegate: true, nocomment: true, optimizationLevel: 2 });
+    const candidate = (path: string) => (absolute ? path : relative(cwd, path)).split(sep).join('/');
+    for (const parts of matcher.set) {
       const magic = parts.findIndex(part => typeof part !== 'string');
       const prefix = parts.slice(0, magic === -1 ? -1 : magic).join('/');
-      return findProjectRoot(resolve(cwd, absolute ? `${prefix}/` : prefix));
-    }));
-    for (const root of roots) {
-      const project = await loadCompiler(root);
-      for (const [path, error] of project?.formatErrors ?? []) {
-        const candidate = absolute ? path : relative(cwd, path);
-        // Partial matching also covers an unavailable directory that could contain a match.
-        const mayBeDirectory = !isTweeFile(path) && !isCompilerHtml(path);
-        if (matcher.match(candidate.split(sep).join('/'), mayBeDirectory)) throw error;
+      const directory = resolve(cwd, absolute ? `${prefix}/` : prefix);
+      if (isExcludedProjectFile(directory, cwd) || !canDiscoverProjectPath(directory, cwd, true)) continue;
+      roots.add(findProjectRoot(directory));
+      if (magic !== -1 && magic < parts.length - 1) prefixes.add(directory);
+    }
+    if (!roots.size) return;
+    // Partial matching also covers an unavailable directory that could contain a match.
+    matchesDirectory = path => matcher.match(candidate(path), true);
+    matches = path => !isTweeFile(path) && !isCompilerHtml(path) ? matchesDirectory(path) : matcher.match(candidate(path));
+  } else {
+    return;
+  }
+  const configs = await Promise.all([...prefixes].map(prefix => findProjectFiles(prefix, `**/${COMPILER_CONFIG_FILENAME}`)));
+  const nestedRoots = configs.flat().map(dirname).filter(matchesDirectory);
+  for (const root of new Set([...roots, invokingRoot, ...nestedRoots])) {
+    // Incidental projects matter only if their known missing inputs match the selection.
+    const project = await loadCompiler(root).catch(error => {
+      if (roots.has(root)) throw error;
+    });
+    for (const [path, error] of project?.formatErrors ?? []) {
+      if (matches(path) && !isExcludedProjectFile(path, cwd) && canDiscoverProjectPath(path, cwd, true)) {
+        throw error;
       }
     }
   }

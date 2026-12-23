@@ -36,11 +36,11 @@ function cli(...args: string[]) {
   return cliFrom(directory, ...args);
 }
 
-async function withMcp(run: (client: Client) => Promise<void>, nodeArgs: string[] = []): Promise<void> {
+async function withMcp(run: (client: Client) => Promise<void>, nodeArgs: string[] = [], env = process.env): Promise<void> {
   const client = new Client({ name: 'batch-workspace-regression', version: '0' });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [...nodeArgs, dist.executable, 'mcp'], cwd: directory,
-    env: { ...process.env } as Record<string, string>, stderr: 'ignore',
+    env: { ...env } as Record<string, string>, stderr: 'ignore',
   }));
   try { await run(client); } finally { await client.close(); }
 }
@@ -216,7 +216,7 @@ it('reports missing compiler inputs for empty directory and glob selections (#55
   mkdirSync(join(directory, 'nested'));
   writeFileSync(join(directory, 'nested', 'twee-ts.config.json'), '{"sources":["chapter.tw"]}');
   for (const args of [['check', '--format=json'], ['format', '--check']]) {
-    for (const selector of ['nested', 'nested/**/*.tw', './nested/*.tw']) {
+    for (const selector of ['.', 'nested', '**/*.tw', '*/chapter*.tw', 'nested/**/*.tw', './nested/*.tw']) {
       const result = cli(...args, selector);
       expect(result.status, result.stderr).toBe(2);
       expect(result.stderr).toContain('chapter.tw');
@@ -231,6 +231,34 @@ it('reports missing compiler inputs for empty directory and glob selections (#55
       expect(JSON.stringify(result.content)).toContain('chapter.tw');
     }
   });
+});
+
+it('checks invoking compiler inputs under a nested project marker while respecting discovery exclusions (#558)', () => {
+  mkdirSync(join(directory, 'nested'));
+  mkdirSync(join(directory, 'node_modules'));
+  mkdirSync(join(directory, 'healthy'));
+  symlinkSync(join(directory, 'nested'), join(directory, 'alias'), 'dir');
+  writeFileSync(join(directory, 'nested', 'package.json'), '{}');
+  writeFileSync(join(directory, 'healthy', 'package.json'), '{}');
+  writeFileSync(join(directory, 'healthy', 'story.tw'), ':: StoryVariables\n:: Start\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({
+    sources: ['nested/chapter.tw', 'node_modules/hidden.tw', 'alias/linked.tw'],
+  }));
+
+  for (const selector of ['nested', 'nested/*.tw', join(directory, 'nested', '*.tw')]) {
+    const result = cli('check', selector);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain('chapter.tw');
+  }
+  for (const selector of ['node_modules', 'node_modules/*.tw', 'alias', 'alias/*.tw']) {
+    const result = cli('check', selector);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('No files found');
+  }
+  expect(cli('check', 'healthy/story.tw').status).toBe(0);
+  const combined = cli('check', 'healthy/story.tw', 'nested/*.tw');
+  expect(combined.status, combined.stderr).toBe(2);
+  expect(combined.stderr).toContain('chapter.tw');
 });
 
 it('reports startup diagnostics on the selected chapter, retaining authored locations in a full check (#546–#548)', async () => {
@@ -1028,10 +1056,13 @@ except OSError as error:
   expectFormattedWithAttribute();
 
   writeFileSync(path, source);
+  const bin = join(directory, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'cp'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   await withMcp(async client => {
     const response = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
     expect(response.isError, JSON.stringify(response.content)).toBeFalsy();
-  });
+  }, [], { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` });
   expectFormattedWithAttribute();
 });
 

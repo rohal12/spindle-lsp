@@ -198,16 +198,19 @@ export function startServer(args: string[]): void {
     // StoryData enables Spindle semantics. Foreign projects answer null
     // (diagnostics are emptied in computeDiagnostics).
     const model = workspace;
-    const pluginConnection = gateConnection(connection, async method => {
-      await initialScan;
-      if (scanError) return false;
+    const canRunRequest = (method: string) => {
+      if (scanError || !model.initialized || !model.isSpindleProject()) return false;
       if (EDIT_REQUESTS.has(method)) {
         if (rescanPending) return false;
         if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method)) return false;
       }
-      if (!model.initialized || !model.isSpindleProject()) return false;
+      return true;
+    };
+    const pluginConnection = gateConnection(connection, async method => {
+      await initialScan;
+      if (!canRunRequest(method)) return false;
       await model.refreshMediaDestinations();
-      return !scanError;
+      return canRunRequest(method);
     }, resolveRequestUri);
 
     // Initialize each plugin with context

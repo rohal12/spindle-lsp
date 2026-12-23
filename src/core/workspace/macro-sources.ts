@@ -62,8 +62,8 @@ export function isExcludedProjectFile(path: string, root?: string): boolean {
     .some(isExcludedSegment);
 }
 
-/** Whether every component from `root` to `path` exists without symbolic links. */
-export function canDiscoverProjectPath(path: string, root: string): boolean {
+/** Whether the path can be reached from the scan root without following symbolic links. */
+export function canDiscoverProjectPath(path: string, root: string, allowMissing = false): boolean {
   let current = resolve(root);
   try {
     for (const segment of relative(root, path).split(sep)) {
@@ -71,7 +71,9 @@ export function canDiscoverProjectPath(path: string, root: string): boolean {
       if (lstatSync(current).isSymbolicLink()) return false;
     }
   } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return allowMissing;
+    if (['ENOTDIR', 'EACCES', 'EPERM'].includes(code ?? '')) return false;
     throw error;
   }
   return true;
