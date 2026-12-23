@@ -1,3 +1,4 @@
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -58,6 +59,7 @@ export function writeFormattedFile(path: string, original: string, formatted: st
           if (written === 0) throw new Error('Could not finish writing formatted text');
           offset += written;
         }
+        if (process.platform === 'linux') preserveExtendedAttributes(fd, staged, path);
         fchmodSync(staged, Number(before.mode & 0o777n));
       } finally {
         closeSync(staged);
@@ -74,6 +76,33 @@ export function writeFormattedFile(path: string, original: string, formatted: st
   } finally {
     closeSync(fd);
   }
+}
+
+function preserveExtendedAttributes(source: number, target: number, path: string): void {
+  // Both helpers use the opened inodes, even if either pathname has moved.
+  const options: SpawnSyncOptionsWithStringEncoding = {
+    stdio: ['ignore', 'ignore', 'pipe', source, target],
+    encoding: 'utf8',
+  };
+  const copy = spawnSync('cp', ['--attributes-only', '--preserve=xattr', '--', '/proc/self/fd/3', '/proc/self/fd/4'], options);
+  if (copy.status === 0) return;
+  // Linux systems may ship a cp without xattr support or run without procfs.
+  const fallback = spawnSync('python3', ['-I', '-c', `
+import errno
+import os
+try:
+    names = os.listxattr(3)
+except OSError as error:
+    if error.errno != errno.ENOTSUP:
+        raise
+    names = []
+for name in names:
+    os.setxattr(4, name, os.getxattr(3, name))
+`], options);
+  if (fallback.status === 0) return;
+  const reasons = [copy, fallback].map(result =>
+    result.error?.message ?? (result.stderr.trim() || result.signal || `exit status ${result.status}`));
+  throw new Error(`Cannot preserve extended attributes of ${path} (cp: ${reasons[0]}; python3: ${reasons[1]})`);
 }
 
 function changedWhileFormatting(): Error {

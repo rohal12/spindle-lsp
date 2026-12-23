@@ -1,10 +1,19 @@
 import { realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
+import { Minimatch } from 'minimatch';
 import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin } from './macro-sources.js';
-import { isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
+import { COMPILER_CONFIG_FILENAME, compilerFormatError, isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
+
+const globOptions = { magicalBraces: true, windowsPathsNoEscape: sep === '\\' };
+
+interface FileSelection {
+  files: string[];
+  directory?: string;
+  glob?: string;
+}
 
 /**
  * Existing files are literal, even when their names contain glob syntax or
@@ -14,35 +23,49 @@ import { readRegularFile } from './regular-files.js';
 export async function resolveFiles(
   pattern: string, cwd: string, tweeOnly = false, includeHtml?: (file: string) => Promise<boolean>,
 ): Promise<string[]> {
-  const windowsPathsNoEscape = sep === '\\';
-  const magic = hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape });
-  const unescaped = magic ? pattern : unescape(pattern, { windowsPathsNoEscape });
+  const selection = await discoverSelection(pattern, cwd, includeHtml !== undefined);
+  return filterDiscoveredFiles(selection, tweeOnly, includeHtml);
+}
+
+async function discoverSelection(pattern: string, cwd: string, includeHtml: boolean): Promise<FileSelection> {
+  const magic = hasMagic(pattern, globOptions);
+  const unescaped = magic ? pattern : unescape(pattern, globOptions);
   const literalPaths = new Set([pattern, unescaped]);
   for (const path of literalPaths) {
     const literal = resolve(cwd, path);
     try {
       const stat = statSync(literal);
-      if (stat.isFile()) return [literal];
+      if (stat.isFile()) return { files: [literal] };
       if (!stat.isDirectory()) throw new Error(`Expected a regular file or directory: ${literal}`);
       // Changing the scan root must not hide excluded ancestor segments.
-      if (isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)) return [];
+      if (isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)) return { files: [] };
       const glob = includeHtml ? `{${TWEE_SOURCE_GLOB},**/*.[hH][tT][mM]{,[lL]}}` : TWEE_SOURCE_GLOB;
-      return filterDiscoveredFiles(await findProjectFiles(literal, glob), false, includeHtml);
+      return { files: await findProjectFiles(literal, glob), directory: literal };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
     }
   }
   if (!magic) throw new Error(`File or directory not found: ${resolve(cwd, unescaped)}`);
-  return filterDiscoveredFiles(await findProjectFiles(cwd, pattern), !tweeOnly, includeHtml);
+  return { files: await findProjectFiles(cwd, pattern), glob: pattern };
 }
 
 async function filterDiscoveredFiles(
-  files: string[], includeMacros: boolean, includeHtml: ((file: string) => Promise<boolean>) | undefined,
+  { files, glob, directory }: FileSelection, tweeOnly: boolean, includeHtml: ((file: string) => Promise<boolean>) | undefined,
 ): Promise<string[]> {
-  const keep = await Promise.all(files.map(file => isTweeFile(file) || (includeMacros && isMacroSource(file))
+  // Literal selections already opted in to checking the exact path.
+  if (!directory && !glob) return files;
+  const selection = await Promise.allSettled(files.map(file => isTweeFile(file) || (glob && !tweeOnly && isMacroSource(file))
     || (includeHtml && isCompilerHtml(file) && includeHtml(file))));
-  return files.filter((_, index) => keep[index]);
+  const selected = files.filter((_, index) => {
+    const result = selection[index];
+    return result.status === 'fulfilled' && result.value;
+  });
+  if (!selected.length) {
+    const failure = selection.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+  return selected;
 }
 
 /** Read in compiler source order before analysis or writes; failures retain their path. */
@@ -125,7 +148,8 @@ export async function resolveInputTargets(
         if (isCompilerHtmlSource(compilerProject, path)) selected.set(path, source);
       }
     }
-    if (selected.size === 0 && compilerProject?.formatError) throw compilerProject.formatError;
+    const formatError = compilerFormatError(compilerProject);
+    if (selected.size === 0 && formatError) throw formatError;
     return { selected, project: { root, compilerProject } };
   }
 
@@ -147,8 +171,16 @@ export async function resolveInputTargets(
     }
     return isCompilerHtmlSource(await loadCompiler(root), file);
   };
-  const entries = (await resolveInputs(patterns, cwd, tweeOnly, tweeOnly ? undefined : includeHtml))
-    .map(path => [realpathSync.native(path), path] as const);
+  const select = tweeOnly ? undefined : includeHtml;
+  const selections = await Promise.all(patterns.map(async pattern => {
+    const selection = await discoverSelection(pattern, cwd, select !== undefined);
+    const files = await filterDiscoveredFiles(selection, tweeOnly, select);
+    return { ...selection, files };
+  }));
+  for (const selection of selections) {
+    if (selection.files.length === 0) await verifyEmptySelection(selection, realCwd, invokingRoot, loadCompiler);
+  }
+  const entries = [...new Set(selections.flatMap(selection => selection.files))].map(path => [realpathSync.native(path), path] as const);
   const selectedPaths = new Map(entries);
   const project = entries.length > 0
     ? await resolveBatchProject([...selectedPaths.keys()], realCwd, entries, loadCompiler)
@@ -178,6 +210,54 @@ export async function resolveInputTargets(
     if (!previous || (!previousType && type)) targets.set(target, path);
   }
   return { selected: targets, project };
+}
+
+async function verifyEmptySelection(
+  selection: FileSelection, cwd: string, invokingRoot: string, loadCompiler: typeof readCompilerProject,
+): Promise<void> {
+  const roots = new Set<string>();
+  const prefixes = new Set<string>();
+  let matches: (path: string) => boolean;
+  let matchesDirectory: (path: string) => boolean;
+  if (selection.directory) {
+    const directory = realpathSync.native(selection.directory);
+    roots.add(findProjectRoot(directory));
+    prefixes.add(directory);
+    matches = matchesDirectory = path => isWithin(path, directory);
+  } else if (selection.glob) {
+    const spelling = globOptions.windowsPathsNoEscape ? selection.glob.replaceAll('\\', '/') : selection.glob;
+    const pattern = spelling.replace(/^(?:\.\/)+/, '');
+    const absolute = isAbsolute(pattern);
+    const matcher = new Minimatch(pattern, { ...globOptions, dot: true, nonegate: true, nocomment: true, optimizationLevel: 2 });
+    const candidate = (path: string) => (absolute ? path : relative(cwd, path)).split(sep).join('/');
+    for (const parts of matcher.set) {
+      const magic = parts.findIndex(part => typeof part !== 'string');
+      const prefix = parts.slice(0, magic === -1 ? -1 : magic).join('/');
+      const directory = resolve(cwd, absolute ? `${prefix}/` : prefix);
+      if (isExcludedProjectFile(directory, cwd) || !canDiscoverProjectPath(directory, cwd, true)) continue;
+      roots.add(findProjectRoot(directory));
+      if (magic !== -1 && magic < parts.length - 1) prefixes.add(directory);
+    }
+    if (!roots.size) return;
+    // Partial matching also covers an unavailable directory that could contain a match.
+    matchesDirectory = path => matcher.match(candidate(path), true);
+    matches = path => !isTweeFile(path) && !isCompilerHtml(path) ? matchesDirectory(path) : matcher.match(candidate(path));
+  } else {
+    return;
+  }
+  const configs = await Promise.all([...prefixes].map(prefix => findProjectFiles(prefix, `**/${COMPILER_CONFIG_FILENAME}`)));
+  const nestedRoots = configs.flat().map(dirname).filter(matchesDirectory);
+  for (const root of new Set([...roots, invokingRoot, ...nestedRoots])) {
+    // Incidental projects matter only if their known missing inputs match the selection.
+    const project = await loadCompiler(root).catch(error => {
+      if (roots.has(root)) throw error;
+    });
+    for (const [path, error] of project?.formatErrors ?? []) {
+      if (matches(path) && !isExcludedProjectFile(path, cwd) && canDiscoverProjectPath(path, cwd, true)) {
+        throw error;
+      }
+    }
+  }
 }
 
 /** Path relative to `cwd` for files inside it; preserve absolute paths outside it. */

@@ -93,6 +93,7 @@ export class WorkspaceModel extends EventEmitter {
 
   /** The effective story format, updated with the compiler project and passages. */
   private format: StoryFormat = UNDECLARED_STORY_FORMAT;
+  private formatContextAvailable = true;
 
   /**
    * The Spindle the project targets: the version installed under the
@@ -425,6 +426,14 @@ export class WorkspaceModel extends EventEmitter {
     return this.format.isSpindle;
   }
 
+  /** Republish when a disk source changes whether the format can be determined. */
+  setFormatContextAvailable(available: boolean): void {
+    if (this.formatContextAvailable === available) return;
+    this.formatContextAvailable = available;
+    this.updateStoryFormat();
+    if (this.initialized) this.scheduleModelReady();
+  }
+
   /** Clean up listeners and timers. */
   dispose(): void {
     this.documents.removeListener('documentChanged', this.onDocumentChanged);
@@ -496,16 +505,19 @@ export class WorkspaceModel extends EventEmitter {
    * that read the analysis indices finish pending analysis through getters.
    */
   private updateStoryFormat(): void {
-    const override = this.compilerProject?.format;
-    const imported = this.getEffectiveImportedStoryData();
-    const format = override && !override.isTwine2
-      ? { name: override.name, isSpindle: false }
-      : resolveStoryFormat(override ? [override.name] : imported !== undefined ? [readStoryDataFormat(imported)] : storyDataFormats(
-        this.passages.getAllPassages(), uri => this.documents.getText(uri),
-      ));
+    const format = this.formatContextAvailable ? this.resolveProjectFormat() : { name: undefined, isSpindle: false };
     if (format.name === this.format.name && format.isSpindle === this.format.isSpindle) return;
     this.format = format;
     this.emit('storyFormatChanged', format);
+  }
+
+  private resolveProjectFormat(): StoryFormat {
+    const override = this.compilerProject?.format;
+    if (override) return override.isTwine2 ? resolveStoryFormat([override.name]) : { name: override.name, isSpindle: false };
+    const imported = this.getEffectiveImportedStoryData();
+    return resolveStoryFormat(imported !== undefined ? [readStoryDataFormat(imported)] : storyDataFormats(
+      this.passages.getAllPassages(), uri => this.documents.getText(uri),
+    ));
   }
 
   /**

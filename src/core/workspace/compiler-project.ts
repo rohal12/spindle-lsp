@@ -20,7 +20,7 @@ export interface CompilerProject {
   sourcePaths?: ReadonlyMap<string, string>;
   htmlSources?: ReadonlyMap<string, FileCacheEntry['passages']>;
   generatedHtmlCode?: ReadonlyMap<Passage, string>;
-  formatError?: Error;
+  formatErrors?: ReadonlyMap<string, Error>;
   media?: readonly { name: string; tags: string[] }[];
   mediaStoryNames?: ReadonlyMap<string, readonly string[]>;
   compilerOwnedNames?: ReadonlySet<string>;
@@ -31,6 +31,10 @@ export interface CompilerProject {
   twee2Compat?: boolean;
   trim?: boolean;
   format?: { name: string; isTwine2: boolean; version?: string };
+}
+
+export function compilerFormatError(project: CompilerProject | undefined): Error | undefined {
+  return project?.formatErrors?.values().next().value;
 }
 
 /** Whether a path names a Twee story source. */
@@ -97,8 +101,12 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     const htmlSources = new Map<string, FileCacheEntry['passages']>();
     const htmlCache = new Map<string, FileCacheEntry>();
     const mediaStoryNames = new Map<string, readonly string[]>();
+    const formatErrors = new Map<string, Error>();
     const recordFormatError = (path: string, message: string) => {
-      project.formatError ??= new Error(`Cannot determine the story format: ${resolve(path)}: ${message}`);
+      const absolute = resolve(path);
+      if (!formatErrors.has(absolute)) {
+        formatErrors.set(absolute, new Error(`Cannot determine the story format: ${absolute}: ${message}`));
+      }
     };
     for (const { path, identity } of files) {
       sourcePaths.set(identity, resolve(path));
@@ -146,6 +154,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     project.sources = sources;
     project.sourcePaths = sourcePaths;
     project.htmlSources = htmlSources;
+    project.formatErrors = formatErrors;
     project.generatedHtmlCode = await discoverGeneratedHtmlCode(options, htmlCache);
   }
 

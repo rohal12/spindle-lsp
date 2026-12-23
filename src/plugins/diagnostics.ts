@@ -361,13 +361,14 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     transients,
     variableDiagnostics: new Map(),
   };
+  const parentReports: ParentReports = new Map();
   for (const [passage, html] of imported) {
     for (const diagnostic of checkVariableReferences(passage, report)) {
       reportImport(html, VARIABLE_CODES[diagnostic.code], diagnostic.message);
     }
     if (!isRuntimePassage(passage.passage)) continue;
-    const diagnostics = argumentDiagnostics(passage, workspace, getPassageNames)
-      .concat(widgetDiagnostics(passage, report, workspace));
+    const diagnostics = structureDiagnostics(passage, report, workspace, parentReports)
+      .concat(argumentDiagnostics(passage, workspace, getPassageNames), widgetDiagnostics(passage, report, workspace));
     for (const diagnostic of diagnostics) {
       reportImport(html, diagnostic.code, diagnostic.message);
     }
@@ -752,8 +753,8 @@ function diagnosticName(name: string): string {
   return name.length > 64 ? name.slice(0, 64) + '…' : name;
 }
 
-function structureDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel, parentReports: ParentReports): SpindleDiagnostic[] {
-  const diagnostics: SpindleDiagnostic[] = [];
+function structureDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel, parentReports: ParentReports): CodedDiagnostic[] {
+  const diagnostics: CodedDiagnostic[] = [];
   if (!passage.isMarkup) return diagnostics;
   const invocations = new Set(passage.invocations.map(token => token.start));
 
@@ -786,7 +787,7 @@ function structureDiagnostics(passage: PassageMarkup, story: StoryReport, worksp
 }
 
 /** SP107: a macro outside the parents the registry says it needs. */
-function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: readonly Ancestor[], story: StoryReport, workspace: WorkspaceModel, invocation: boolean, parentReports: ParentReports): SpindleDiagnostic[] {
+function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: readonly Ancestor[], story: StoryReport, workspace: WorkspaceModel, invocation: boolean, parentReports: ParentReports): CodedDiagnostic[] {
   const name = token.name.toLowerCase();
   // Builtin value children have supplemental metadata, rather than their own
   // builtin implementation. A discovered replacement loses their placement
@@ -829,7 +830,7 @@ function parentDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors:
 }
 
 /** SP114, SP115: the children a container needs or allows, by the registry's constraints. */
-function childDiagnostics(passage: PassageMarkup, node: PairedNode, token: MacroToken, workspace: WorkspaceModel): SpindleDiagnostic[] {
+function childDiagnostics(passage: PassageMarkup, node: PairedNode, token: MacroToken, workspace: WorkspaceModel): CodedDiagnostic[] {
   const macro = workspace.getEffectiveMacro(token.name);
   const constraints = macro?.children;
   // A container that is never closed is reported as such
@@ -852,7 +853,7 @@ function childDiagnostics(passage: PassageMarkup, node: PairedNode, token: Macro
       || workspace.widgets.getEffectiveWidget(key)) counts[key] = (counts[key] ?? 0) + 1;
   }
 
-  const diagnostics: SpindleDiagnostic[] = [];
+  const diagnostics: CodedDiagnostic[] = [];
   const range = passage.range(token.start, token.end);
   for (const constraint of constraints) {
     const count = counts[constraint.name.toLowerCase()] ?? 0;
@@ -995,7 +996,7 @@ function bracketChange(ch: string | undefined): number {
  * `{link}` or `{button}` between the assignment and the loop: that body runs on
  * click, not once per iteration.
  */
-function loopDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: readonly Ancestor[], workspace: WorkspaceModel): SpindleDiagnostic[] {
+function loopDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: readonly Ancestor[], workspace: WorkspaceModel): CodedDiagnostic[] {
   const macro = token.name.toLowerCase();
   if ((macro !== 'computed' && macro !== 'set') || !token.rawArgs || workspace.getEffectiveMacro(macro)?.source !== 'builtin') return [];
 
@@ -1015,7 +1016,7 @@ function loopDiagnostics(passage: PassageMarkup, token: MacroToken, ancestors: r
   const targets = macro === 'computed' ? computedTemporaryTarget(token.rawArgs) : setTemporaryTargets(token.rawArgs);
   let view: ReturnType<typeof sourceView> | undefined;
   const bodyStart = loop.node.token.end;
-  const diagnostics: SpindleDiagnostic[] = [];
+  const diagnostics: CodedDiagnostic[] = [];
   for (const target of targets) {
     if (!isReadInBody(passage, bodyStart, close.start, target.name, token.start, token.end)) continue;
     view ??= sourceView(passage, token.argsStart, token.argsEnd);

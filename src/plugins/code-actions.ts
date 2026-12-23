@@ -81,7 +81,7 @@ export function computeCodeActions(
   };
   let passageEditor: PassageNameEditor | undefined;
   const editPassage = (diag: SpindleDiagnostic, name: string) => {
-    passageEditor ??= new PassageNameEditor(workspace.markup.get(uri), options.passageEditBudget ?? 100_000);
+    passageEditor ??= new PassageNameEditor(workspace.markup.get(uri), options.passageEditBudget ?? 100_000, workspace.usesTwee2(uri));
     return passageEditor.edit(diag, name);
   };
   const creations = new Map<string, CodeAction | undefined>();
