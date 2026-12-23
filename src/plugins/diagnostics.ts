@@ -37,7 +37,10 @@ import { findLinkRuntimeMismatches, findLiteralLinkInterpolations } from '../cor
 import { isRuntimePassage, isScriptOrStylesheetPassage, parseCompilerTwee } from '../core/parsing/passage-parser.js';
 import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
 import { unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
+import type { ImportedPassage } from '../core/workspace/story-sources.js';
 import { ClosingTagEdits } from './closing-tags.js';
+
+type CodedDiagnostic = SpindleDiagnostic & { code: DiagnosticCodeValue };
 
 // ---------------------------------------------------------------------------
 // Core diagnostic function (no LSP dependency)
@@ -117,20 +120,20 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
 
   const story = storyReport(workspace);
   const projectOwner = options?.projectDiagnosticOwner;
+  const selected = options?.selectedDocuments;
   const owner = projectOwner ?? story.diagnosticOwner;
-  attempt(() => declarationDiagnostics(doc, workspace, owner));
+  attempt(() => declarationDiagnostics(doc, workspace, owner, selected));
   if (uri === owner) {
     const anchor = documentAnchor(doc);
     for (const imported of story.importedMarkup) {
       diagnostics.push(makeDiag(anchor, imported.code, imported.message));
     }
-    if ((uri === story.diagnosticOwner && doc.passages.length) || workspace.isCompilerHtmlSource(uri)) {
+    if (projectOwner || doc.passages.length || workspace.isCompilerHtmlSource(uri)) {
       attempt(() => versionDiagnostics(doc, workspace));
       attempt(() => storyVariablesDiagnostics(doc, story, workspace));
     }
   }
   const entry = story.metadata.entry;
-  const selected = options?.selectedDocuments;
   if (entry && (!entry.batchOnly || selected)) {
     const authored = entry.location?.uri === uri ? entry.location : undefined;
     const fallbackOwner = entry.location && (!selected || selected.has(entry.location.uri))
@@ -144,10 +147,18 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
       }
     }
   }
+  for (const diagnostic of story.metadata.located.get(doc) ?? []) diagnostics.push(diagnostic);
+  if (uri === projectOwner && selected) {
+    const range = documentAnchor(doc);
+    for (const [source, errors] of story.metadata.located) {
+      if (selected.has(source.uri) || errors.length === 0) continue;
+      const context = `In ${fileURLToPath(source.uri)}: `;
+      for (const error of errors) diagnostics.push(makeDiag(range, DiagnosticCode.InvalidStoryData, context + error.message));
+    }
+  }
   if (doc.passages.length === 0) return diagnostics;
 
-  for (const diagnostic of story.metadata.located.get(doc) ?? []) diagnostics.push(diagnostic);
-  const { effective, destinations, getPassageNames } = story;
+  const { effective, getPassageNames } = story;
   const parentReports: ParentReports = new Map();
   for (const passage of doc.passages) {
     if (!effective.has(passage.passage)) continue;
@@ -155,7 +166,7 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
     attempt(() => variableDiagnostics(passage, story));
     attempt(() => structureDiagnostics(passage, story, workspace, parentReports));
     attempt(() => argumentDiagnostics(passage, workspace, getPassageNames));
-    attempt(() => widgetDiagnostics(passage, story, workspace, destinations));
+    attempt(() => widgetDiagnostics(passage, story, workspace));
   }
   attempt(() => arrayMemberDiagnostics(uri, workspace));
   attempt(() => linkDiagnostics(doc).filter(diagnostic => {
@@ -268,12 +279,13 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     }
   }
   const effective = new Set(workspace.getEffectiveAuthoredPassages());
-  const destinations = new Map([...effective].map(passage => [passage.name, passage]));
   const namedDestinations = workspace.getPassageDestinations();
   let passageNames: ReadonlySet<string> | undefined;
   const imported = new Map([...workspace.effectiveImportedMarkup()].map(({ passage, markup }) => [markup, passage]));
   const storyMarkup = workspace.getEffectiveStoryMarkup(markups);
   const validationPassages = storyMarkup.filter(({ passage }) => isRuntimePassage(passage));
+  const destinations = new Map(validationPassages.map(({ passage }) => [passage.name, passage]));
+  const getPassageNames = () => passageNames ??= new Set(namedDestinations.map(passage => passage.name));
   const toolingMacros = (documents[0] ?? storyMarkup[0]?.doc)?.context.macros ?? workspace.macros.toolingMacros();
   const macros = toolingMacros.map((macro) => {
     const storeVar = workspace.getEffectiveMacro(macro.name)?.storeVar;
@@ -285,6 +297,9 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   // validateStoryMarkup hands back the `data-source-file` it was given: the index of the passage
   const markup = new Map<PassageMarkup, MarkupDiagnostic[]>();
   const importedMarkup: { code: DiagnosticCodeValue; message: string }[] = [];
+  const reportImport = (html: ImportedPassage, code: DiagnosticCodeValue, message: string) => {
+    importedMarkup.push({ code, message: `${html.name} in ${fileURLToPath(html.sourceUri)}: ${message}` });
+  };
   // Configured positional annotations feed navigation; argumentDiagnostics
   // already checks their schema. Keep the runtime signature here so the
   // inferred roles do not add a second missing-destination warning.
@@ -307,25 +322,13 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     if (!passage) continue;
     const html = imported.get(passage);
     if (html) {
-      importedMarkup.push({
-        code: markupCode(passage, diagnostic, workspace),
-        message: `${html.name} in ${fileURLToPath(html.sourceUri)}: ${diagnostic.message}`,
-      });
+      reportImport(html, markupCode(passage, diagnostic, workspace), diagnostic.message);
       continue;
     }
     const list = markup.get(passage);
     if (list) list.push(diagnostic);
     else markup.set(passage, [diagnostic]);
   }
-  for (const [passage, html] of imported) {
-    for (const diagnostic of checkVariableReferences(passage, { variables, transients, macros })) {
-      importedMarkup.push({
-        code: VARIABLE_CODES[diagnostic.code],
-        message: `${html.name} in ${fileURLToPath(html.sourceUri)}: ${diagnostic.message}`,
-      });
-    }
-  }
-
   const sources = widgetSources(storyMarkup, macros);
   const widgetList = [...sources].map(([definition, passage]) => ({ definition, passage }));
   const widgetNamesByPassage = new Map<Passage, string[]>();
@@ -337,10 +340,10 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   const widgets = new Map(effectiveWidgetDefinitions([...sources.keys()]).map(definition => [
     definition.name.toLowerCase(), { definition, passage: sources.get(definition)! },
   ]));
-  return {
+  const report: StoryReport = {
     effective,
     destinations,
-    getPassageNames: () => passageNames ??= new Set(namedDestinations.map(passage => passage.name)),
+    getPassageNames,
     diagnosticOwner: missingStoryVariablesOwner(workspace)
       ?? workspace.documents.getUris().find(uri => !workspace.isMacroSource(uri)),
     metadata: storyDataDiagnostics(documents, workspace),
@@ -358,6 +361,18 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     transients,
     variableDiagnostics: new Map(),
   };
+  for (const [passage, html] of imported) {
+    for (const diagnostic of checkVariableReferences(passage, report)) {
+      reportImport(html, VARIABLE_CODES[diagnostic.code], diagnostic.message);
+    }
+    if (!isRuntimePassage(passage.passage)) continue;
+    const diagnostics = argumentDiagnostics(passage, workspace, getPassageNames)
+      .concat(widgetDiagnostics(passage, report, workspace));
+    for (const diagnostic of diagnostics) {
+      reportImport(html, diagnostic.code, diagnostic.message);
+    }
+  }
+  return report;
 }
 
 interface EntryReport {
@@ -627,20 +642,24 @@ function documentAnchor(doc: DocumentMarkup): Range {
   return doc.passages[0]?.passage.headerEnd ?? { start: origin, end: origin };
 }
 
-function declarationDiagnostics(doc: DocumentMarkup, workspace: WorkspaceModel, importedOwner: string | undefined): SpindleDiagnostic[] {
+function declarationDiagnostics(
+  doc: DocumentMarkup, workspace: WorkspaceModel, owner: string | undefined, selected?: ReadonlyMap<string, string>,
+): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
-  // Imported bodies have synthetic offsets. Anchor their errors on the
-  // selected authored owner and identify the export in the message.
+  // Anchor errors without a selected source on the reporting owner.
   const anchor = documentAnchor(doc);
   for (const name of ['StoryVariables', 'StoryTransients'] as const) {
     const authored = workspace.getVariableDeclarationPassage(name);
-    const imported = !authored && doc.uri === importedOwner ? workspace.getEffectiveImportedPassage(name) : undefined;
-    if (authored?.uri !== doc.uri && !imported) continue;
+    const local = authored?.uri === doc.uri;
+    const fallback = doc.uri === owner && (authored
+      ? selected && !selected.has(authored.uri) && authored.uri
+      : workspace.getEffectiveImportedPassage(name)?.sourceUri);
+    if (!local && !fallback) continue;
     const errors = name === 'StoryVariables' ? workspace.variables.getInvalidDeclarations()
       : workspace.variables.getInvalidTransientDeclarations();
     for (const error of errors) {
-      const location = imported ? `${name} in ${fileURLToPath(imported.sourceUri)}: ` : '';
-      const range = imported ? anchor : error.range;
+      const location = !local && fallback ? `${name} in ${fileURLToPath(fallback)}: ` : '';
+      const range = local ? error.range : anchor;
       diagnostics.push(makeDiag(range, DiagnosticCode.InvalidDeclaration, `${location}${error.message} ${WILL_NOT_START}`));
     }
   }
@@ -1081,8 +1100,8 @@ const SPINDLE_MACROS: ReadonlySet<string> = new Set([
  * registry's format instead, and the language server checks its arguments
  * against those.
  */
-function argumentDiagnostics(passage: PassageMarkup, workspace: WorkspaceModel, getPassageNames: () => ReadonlySet<string>): SpindleDiagnostic[] {
-  const diagnostics: SpindleDiagnostic[] = [];
+function argumentDiagnostics(passage: PassageMarkup, workspace: WorkspaceModel, getPassageNames: () => ReadonlySet<string>): CodedDiagnostic[] {
+  const diagnostics: CodedDiagnostic[] = [];
 
   for (const token of passage.invocations) {
     const info = workspace.getEffectiveMacro(token.name);
@@ -1129,9 +1148,9 @@ const WIDGET_SUMMARY_LIMIT = 5;
 const WIDGET_NAME_LIMIT = 80;
 
 /** SP301 (argument count of an invocation) and SP302 ({include} of a passage that defines widgets). */
-function widgetDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel, destinations: ReadonlyMap<string, Passage>): SpindleDiagnostic[] {
+function widgetDiagnostics(passage: PassageMarkup, story: StoryReport, workspace: WorkspaceModel): CodedDiagnostic[] {
   if (!passage.isMarkup) return [];
-  const diagnostics: SpindleDiagnostic[] = [];
+  const diagnostics: CodedDiagnostic[] = [];
 
   for (const token of passage.invocations) {
     // Only an effective widget owns the invocation
@@ -1164,7 +1183,7 @@ function widgetDiagnostics(passage: PassageMarkup, story: StoryReport, workspace
     .sort((a, b) => a.start - b.start);
   for (const piece of passage.pieces) {
     if (piece.kind !== 'passage' || piece.macro !== 'include') continue;
-    const target = destinations.get(piece.name);
+    const target = story.destinations.get(piece.name);
     if (!target?.tags?.includes('widget')) continue;
     const defined = story.widgetNamesByPassage.get(target) ?? [];
     if (defined.length === 0) continue;
@@ -1298,8 +1317,8 @@ function lineLengthDiagnostics(doc: DocumentMarkup, maxLength: number): SpindleD
 // Helpers
 // ---------------------------------------------------------------------------
 
-function makeDiag(range: Range, code: DiagnosticCodeValue, message: string, data?: DiagnosticData): SpindleDiagnostic {
-  const diagnostic: SpindleDiagnostic = {
+function makeDiag(range: Range, code: DiagnosticCodeValue, message: string, data?: DiagnosticData): CodedDiagnostic {
+  const diagnostic: CodedDiagnostic = {
     range,
     message,
     severity: getSeverity(code),

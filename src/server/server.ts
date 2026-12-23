@@ -139,7 +139,7 @@ export function startServer(args: string[]): void {
   let startupSchemaErrors: string[] = [];
   let scanRevision = 0;
   let rescanPending = false;
-  let rescanFailed = false;
+  let scanError: string | undefined;
   let completeInitialScan: () => void;
   const initialScan = new Promise<void>(resolve => { completeInitialScan = resolve; });
 
@@ -200,14 +200,15 @@ export function startServer(args: string[]): void {
     const model = workspace;
     const pluginConnection = gateConnection(connection, async method => {
       await initialScan;
+      if (scanError) return false;
       if (EDIT_REQUESTS.has(method)) {
-        if (rescanPending || rescanFailed) return false;
+        if (rescanPending) return false;
         if (unreadableStories.size > 0
           && (RENAME_REQUESTS.has(method) || [...unreadableStories.values()].includes('format'))) return false;
       }
       if (!model.initialized || !model.isSpindleProject()) return false;
       await model.refreshMediaDestinations();
-      return true;
+      return !scanError;
     }, resolveRequestUri);
 
     // Initialize each plugin with context
@@ -335,9 +336,12 @@ export function startServer(args: string[]): void {
   }
 
   function showSchemaErrors(errors: string[]): void {
-    if (errors.length === 0) return;
+    if (errors.length) showError(errors.join('\n'));
+  }
+
+  function showError(message: string): void {
     void connection.sendNotification(ShowMessageNotification.type, {
-      type: MessageType.Error, message: errors.join('\n'),
+      type: MessageType.Error, message,
     }).catch(() => { /* The client may already have disconnected. */ });
   }
 
@@ -438,7 +442,9 @@ export function startServer(args: string[]): void {
     if (compilerPaths) return false;
     if (realDirectory !== directory && isWithin(directory, workspaceRoot)
       && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
-    return findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
+    // An explicitly opened project symlink or macro tab can supply editor context.
+    return (isWithin(directory, projectRoot) || isWithin(realDirectory, realProjectRoot) || isMacroSource(fsPath))
+      && findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
   }
 
   /** Match automatic discovery when an editor buffer no longer owns a source. */
@@ -462,7 +468,7 @@ export function startServer(args: string[]): void {
   }
 
   function syncEditorDocument(doc: TextDocument, identity: string): void {
-    if (!isModelDocument(doc)) return;
+    if (scanError || !isModelDocument(doc)) return;
     const previous = editorUris.get(identity) ?? identity;
     if (previous !== doc.uri && workspace.documents.has(previous)) workspace.documents.close(previous);
     editorUris.set(identity, doc.uri);
@@ -545,6 +551,7 @@ export function startServer(args: string[]): void {
 
   /** Refresh discoverable disk sources and drop deleted, excluded or unreadable files. */
   function refreshDiskDocument(uri: string, fsPath: string, deleted = false): void {
+    if (scanError) return;
     const discoverable = !deleted && canDiscoverWorkspaceFile(fsPath);
     if (!discoverable) unreadableStories.delete(uri);
     const text = discoverable ? readDiskSource(uri, fsPath) : undefined;
@@ -596,6 +603,7 @@ export function startServer(args: string[]): void {
         .flatMap(([path, selected]) => [path, selected]));
       watchCompilerSources();
       if (project?.formatError) throw project.formatError;
+      scanError = undefined;
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
         const identity = documentIdentities.get(uri);
@@ -607,9 +615,8 @@ export function startServer(args: string[]): void {
       for (const uri of unreadableStories.keys()) {
         if (!canDiscoverWorkspaceFile(uriToFsPath(uri))) unreadableStories.delete(uri);
       }
-      for (const doc of documents.values()) {
-        const identity = documentIdentities.get(doc.uri)!;
-        if (!editorUris.has(identity)) syncEditorDocument(doc, identity);
+      for (const [uri, identity] of [...documentIdentities].reverse()) {
+        if (!editorUris.has(identity)) syncEditorDocument(documents.get(uri)!, identity);
       }
       const initialContents = new Map<string, string>();
       for (const path of paths) {
@@ -627,10 +634,15 @@ export function startServer(args: string[]): void {
         workspace.initialize(initialContents);
         console.error('[spindle-lsp] workspace initialized, macros:', workspace.macros.getAllMacros().length);
       }
-      rescanFailed = false;
     } catch (error) {
       if (revision !== scanRevision) return;
-      rescanFailed = true;
+      const message = `Workspace scan failed: ${error instanceof Error ? error.message : String(error)}`;
+      if (scanError !== message) showError(message);
+      scanError = message;
+      editorUris.clear();
+      unreadableStories.clear();
+      for (const uri of workspace.documents.getUris()) workspace.documents.close(uri);
+      workspace.setCompilerProject(undefined);
       console.error('[spindle-lsp] workspace scan failed:', error);
     } finally {
       if (revision === scanRevision) {

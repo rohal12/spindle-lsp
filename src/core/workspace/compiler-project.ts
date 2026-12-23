@@ -46,7 +46,7 @@ export function isCompilerScript(path: string): boolean {
   return /\.js$/i.test(path);
 }
 
-function isCompilerHtml(path: string): boolean {
+export function isCompilerHtml(path: string): boolean {
   return /\.html?$/i.test(path);
 }
 
@@ -121,21 +121,23 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       .filter(passage => !passage.source && !mediaNames.has(passage.name)).map(passage => passage.name));
     const namedInputs = new Set(config.sources.map(sourceIdentity));
     for (const { level, file, line, message } of [...result.diagnostics, ...(recovery?.diagnostics ?? [])]) {
-      if (!file || line !== undefined || (!isCompilerHtml(file) && !isTweeFile(file))) continue;
+      if (!file || line !== undefined) continue;
       const identity = sourceIdentity(file);
       if (identity === output) continue;
-      // Discovery can omit a named source and report only a path warning.
-      // Its contents could determine the format, just like an unreadable import.
-      if (level === 'warning') {
-        if (namedInputs.has(identity) && !sourcePaths.has(identity)) recordFormatError(file, message);
-        continue;
+      // An unavailable named input may be a directory containing StoryData.
+      const html = isCompilerHtml(file);
+      const twee = isTweeFile(file);
+      if (namedInputs.has(identity) && !sourcePaths.has(identity)
+        && ((level === 'warning' && (html || twee)) || (!isCompilerScript(file) && !isRegularFile(file)))) {
+        recordFormatError(file, message);
       }
-      if (isCompilerHtml(file)) {
+      if (level !== 'error') continue;
+      if (html) {
         recordFormatError(file, message);
         sourcePaths.set(identity, resolve(file));
       }
       // An unreadable Twee source can also contain effective StoryData.
-      if (isTweeFile(file) && !sources.has(identity)) {
+      if (twee && !sources.has(identity)) {
         sources.set(identity, 'story');
         sourcePaths.set(identity, resolve(file));
         if (media.length) mediaStoryNames.set(identity, []);

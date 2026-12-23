@@ -2,7 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
 import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin } from './macro-sources.js';
-import { isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
+import { isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
 
@@ -11,7 +11,9 @@ import { readRegularFile } from './regular-files.js';
  * lie in excluded directories. Directory and glob discovery use the same
  * project exclusions as the LSP scan, and never traverse symbolic links.
  */
-export async function resolveFiles(pattern: string, cwd: string, tweeOnly = false): Promise<string[]> {
+export async function resolveFiles(
+  pattern: string, cwd: string, tweeOnly = false, includeHtml?: (file: string) => Promise<boolean>,
+): Promise<string[]> {
   const windowsPathsNoEscape = sep === '\\';
   const magic = hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape });
   const unescaped = magic ? pattern : unescape(pattern, { windowsPathsNoEscape });
@@ -23,16 +25,24 @@ export async function resolveFiles(pattern: string, cwd: string, tweeOnly = fals
       if (stat.isFile()) return [literal];
       if (!stat.isDirectory()) throw new Error(`Expected a regular file or directory: ${literal}`);
       // Changing the scan root must not hide excluded ancestor segments.
-      return isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)
-        ? [] : findProjectFiles(literal, TWEE_SOURCE_GLOB);
+      if (isExcludedProjectFile(literal, cwd) || !canDiscoverProjectPath(literal, cwd)) return [];
+      const glob = includeHtml ? `{${TWEE_SOURCE_GLOB},**/*.[hH][tT][mM]{,[lL]}}` : TWEE_SOURCE_GLOB;
+      return filterDiscoveredFiles(await findProjectFiles(literal, glob), false, includeHtml);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
     }
   }
   if (!magic) throw new Error(`File or directory not found: ${resolve(cwd, unescaped)}`);
-  const files = await findProjectFiles(cwd, pattern);
-  return files.filter(file => isTweeFile(file) || (!tweeOnly && isMacroSource(file)));
+  return filterDiscoveredFiles(await findProjectFiles(cwd, pattern), !tweeOnly, includeHtml);
+}
+
+async function filterDiscoveredFiles(
+  files: string[], includeMacros: boolean, includeHtml: ((file: string) => Promise<boolean>) | undefined,
+): Promise<string[]> {
+  const keep = await Promise.all(files.map(file => isTweeFile(file) || (includeMacros && isMacroSource(file))
+    || (includeHtml && isCompilerHtml(file) && includeHtml(file))));
+  return files.filter((_, index) => keep[index]);
 }
 
 /** Read in compiler source order before analysis or writes; failures retain their path. */
@@ -44,8 +54,10 @@ export function readFileContents(files: readonly string[], compilerProject?: Com
 }
 
 /** Resolve overlapping CLI arguments once, using the same policy as MCP. */
-export async function resolveInputs(patterns: readonly string[], cwd: string, tweeOnly = false): Promise<string[]> {
-  const files = await Promise.all(patterns.map(pattern => resolveFiles(pattern, cwd, tweeOnly)));
+export async function resolveInputs(
+  patterns: readonly string[], cwd: string, tweeOnly = false, includeHtml?: (file: string) => Promise<boolean>,
+): Promise<string[]> {
+  const files = await Promise.all(patterns.map(pattern => resolveFiles(pattern, cwd, tweeOnly, includeHtml)));
   return [...new Set(files.flat())];
 }
 
@@ -58,13 +70,14 @@ export interface BatchProject {
 /** Assign compiler members to their invoking project before consulting path markers. */
 export async function resolveBatchProject(
   files: string[], cwd?: string, selectedPaths: Iterable<readonly [string, string]> = [],
+  loadCompiler = readCompilerProject,
 ): Promise<BatchProject> {
   const common = commonDirectory(files);
   const invokingRoot = cwd && findProjectRoot(cwd);
   let invokingProject: CompilerProject | undefined;
   if (invokingRoot) {
     try {
-      invokingProject = await readCompilerProject(invokingRoot);
+      invokingProject = await loadCompiler(invokingRoot);
     } catch (error) {
       // With no usable membership list, require an independent project marker.
       if (files.some(file => findProjectRoot(dirname(file), invokingRoot) === invokingRoot)) throw error;
@@ -79,7 +92,7 @@ export async function resolveBatchProject(
     throw new Error(`Selection spans multiple story projects. Select files from one project at a time: ${[...roots].sort().join(', ')}`);
   }
   const [root] = roots;
-  const compilerProject = root === invokingRoot ? invokingProject : await readCompilerProject(root);
+  const compilerProject = root === invokingRoot ? invokingProject : await loadCompiler(root);
   const compilerSources = compilerProject?.sources;
   if (compilerSources) {
     const macroAliases = new Set([...selectedPaths].filter(([, path]) => isMacroSource(path)).map(([file]) => file));
@@ -112,13 +125,33 @@ export async function resolveInputTargets(
         if (isCompilerHtmlSource(compilerProject, path)) selected.set(path, source);
       }
     }
+    if (selected.size === 0 && compilerProject?.formatError) throw compilerProject.formatError;
     return { selected, project: { root, compilerProject } };
   }
 
-  const entries = (await resolveInputs(patterns, cwd, tweeOnly)).map(path => [realpathSync.native(path), path] as const);
+  const realCwd = realpathSync.native(cwd);
+  const compilerProjects = new Map<string, ReturnType<typeof readCompilerProject>>();
+  const loadCompiler = (root: string) => {
+    const pending = compilerProjects.get(root) ?? readCompilerProject(root);
+    compilerProjects.set(root, pending);
+    return pending;
+  };
+  const invokingRoot = findProjectRoot(realCwd);
+  const includeHtml = async (path: string) => {
+    const file = realpathSync.native(path);
+    const root = findProjectRoot(dirname(file));
+    if (root !== invokingRoot) {
+      // A separately marked project can still be checked if the invoking project fails to load.
+      const invokingProject = await loadCompiler(invokingRoot).catch(() => undefined);
+      if (isCompilerHtmlSource(invokingProject, file)) return true;
+    }
+    return isCompilerHtmlSource(await loadCompiler(root), file);
+  };
+  const entries = (await resolveInputs(patterns, cwd, tweeOnly, tweeOnly ? undefined : includeHtml))
+    .map(path => [realpathSync.native(path), path] as const);
   const selectedPaths = new Map(entries);
   const project = entries.length > 0
-    ? await resolveBatchProject([...selectedPaths.keys()], realpathSync.native(cwd), entries)
+    ? await resolveBatchProject([...selectedPaths.keys()], realCwd, entries, loadCompiler)
     : { root: cwd };
   const compilerSources = project.compilerProject?.sources;
   const targets = new Map<string, string>();
