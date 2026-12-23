@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@rohal12/spindle": "0.64.53",
+    "@rohal12/spindle": "0.64.69",
     "@rohal12/twee-ts": "^2.1.0",
     "glob": "^15.0.2",
     "happy-dom": "^21.0.4",
