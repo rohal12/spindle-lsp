@@ -262,6 +262,12 @@ export class VariableTracker {
     for (const usages of this.usagesByUri.values()) {
       for (const usage of usages) counts.set(usage.baseName, (counts.get(usage.baseName) ?? 0) + 1);
     }
+    for (const passage of this.storyPassages ?? []) {
+      if (passage.doc.uri) continue;
+      for (const { sigil, name } of collectVariableReferences(passage)) {
+        if (sigil === '$') counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
     return counts;
   }
 

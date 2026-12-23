@@ -83,6 +83,7 @@ it.each([
   ['Opening', ',"start":"Opening"'],
   ['Start', ''],
   ['Start', ',"start":""'],
+  ['Start', ',"start":null'],
 ])('preserves entry %s with metadata %s through applied rename and compilation (#141)', async (entry, start) => {
   const text = `${metadata}${start}}\n:: StoryVariables\n:: ${entry}\nHello.\n:: Other\n[[${entry}]]`;
   const model = workspace([[uri, text]]);
@@ -125,7 +126,7 @@ it('leaves entry metadata unchanged when renaming an ordinary passage (#141)', a
   expect(compiled.diagnostics).toEqual([]);
 });
 
-it.each(['{bad', '[]', '{"start":null}', '{"start":"Start","start":null}'])('rejects unsafe entry metadata %s atomically (#141)', data => {
+it.each(['{bad', '[]', '{"start":false}', '{"start":"Start","start":null}'])('rejects unsafe entry metadata %s atomically (#141)', data => {
   const model = workspace([[uri, `:: StoryData\n${data}\n:: Start\nHello`]]);
   expect(() => renamed(model, { line: 2, character: 4 }, 'Opening')).toThrow(/Cannot preserve the entry passage/);
 });

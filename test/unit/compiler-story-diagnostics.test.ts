@@ -102,3 +102,8 @@ it('tracks effective metadata and entry replacement roles across documents (#200
   model.documents.close(replacement);
   expect(computeDiagnostics(uri, model)).toEqual([]);
 });
+
+it('allows an unfinished editor story without a default start (#539)', () => {
+  const model = workspace(`:: StoryData\n${valid}\n:: StoryVariables\n:: Chapter\nhello`);
+  expect(computeDiagnostics(uri, model)).toEqual([]);
+});
