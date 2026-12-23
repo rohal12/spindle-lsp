@@ -119,10 +119,17 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     const mediaNames = new Set(media.map(passage => passage.name));
     project.compilerOwnedNames = new Set(story.passages
       .filter(passage => !passage.source && !mediaNames.has(passage.name)).map(passage => passage.name));
+    const namedInputs = new Set(config.sources.map(sourceIdentity));
     for (const { level, file, line, message } of [...result.diagnostics, ...(recovery?.diagnostics ?? [])]) {
-      if (level !== 'error' || !file || line !== undefined) continue;
+      if (!file || line !== undefined || (!isCompilerHtml(file) && !isTweeFile(file))) continue;
       const identity = sourceIdentity(file);
       if (identity === output) continue;
+      // Discovery can omit a named source and report only a path warning.
+      // Its contents could determine the format, just like an unreadable import.
+      if (level === 'warning') {
+        if (namedInputs.has(identity) && !sourcePaths.has(identity)) recordFormatError(file, message);
+        continue;
+      }
       if (isCompilerHtml(file)) {
         recordFormatError(file, message);
         sourcePaths.set(identity, resolve(file));

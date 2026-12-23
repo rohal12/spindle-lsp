@@ -357,28 +357,8 @@ function preserveEntryPassage(
     const metadata = declaration === effective ? entry : renameEntryMetadata(passage);
     if (!metadata?.validStart || metadata.start !== oldName) continue;
 
-    // JSON is already validated. Use the public lexer to locate top-level
-    // keys without changing whitespace, escaped keys, or nested metadata.
-    let depth = 0;
-    let startValue = false;
-    let replaced = false;
-    lexJs(passage.content, {
-      code(ch) {
-        if (ch === '{' || ch === '[') depth++;
-        if (ch === '}' || ch === ']') depth--;
-        if (ch === ',') startValue = false;
-      },
-      literal(text, index) {
-        if (depth !== 1 || !text.startsWith('"')) return;
-        const isKey = /^\s*:/.test(passage.content.slice(index + text.length));
-        if (isKey) startValue = isEntryField(JSON.parse(text));
-        else if (startValue) {
-          addEdit(declaration.uri, passage.range(index, index + text.length), JSON.stringify(newName));
-          replaced = true;
-        }
-      },
-    });
-    if (!replaced) {
+    for (const range of metadata.values) addEdit(declaration.uri, range, JSON.stringify(newName));
+    if (!metadata.values.length) {
       const index = passage.content.indexOf('{') + 1;
       addEdit(declaration.uri, passage.range(index, index), `"start":${JSON.stringify(newName)}${Object.keys(metadata.data).length ? ',' : ''}`);
     }
@@ -389,10 +369,42 @@ function renameEntryMetadata(passage: PassageMarkup) {
   try {
     const data: Record<string, unknown> = JSON.parse(normalizeStoryData(passage.content));
     if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+
+    // Use the lexer to locate top-level fields, including repeated keys and
+    // escaped spellings that would be lost in the decoded JSON object.
+    let depth = 0;
+    let startValue = false;
+    let entryFields = 0;
+    let nullValue: Range | undefined;
+    const values: Range[] = [];
+    lexJs(passage.content, {
+      code(ch) {
+        if (ch === '{' || ch === '[') depth++;
+        if (ch === '}' || ch === ']') depth--;
+        if (ch === ',') startValue = false;
+      },
+      literal(text, index) {
+        if (depth !== 1 || !text.startsWith('"')) return;
+        const end = index + text.length;
+        const colon = /^\s*:\s*/.exec(passage.content.slice(end));
+        if (colon) {
+          startValue = isEntryField(JSON.parse(text));
+          if (!startValue) return;
+          entryFields++;
+          const offset = end + colon[0].length;
+          if (passage.content.startsWith('null', offset)) nullValue = passage.range(offset, offset + 4);
+        } else if (startValue) {
+          values.push(passage.range(index, end));
+        }
+      },
+    });
+    const singleNull = entryFields === 1 && nullValue;
+    if (singleNull) values.push(singleNull);
     return {
       data,
+      values,
       start: readStoryData(passage.content).start || 'Start',
-      validStart: !Object.entries(data).some(([key, value]) => isEntryField(key) && typeof value !== 'string'),
+      validStart: !!singleNull || !Object.entries(data).some(([key, value]) => isEntryField(key) && typeof value !== 'string'),
     };
   } catch {
     return undefined;

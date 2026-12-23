@@ -9,6 +9,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { checkFormatting, formatFiles } from '../../src/mcp/server.js';
 import { findProjectRoot } from '../../src/core/workspace/macro-sources.js';
+import { createBatchWorkspace } from '../../src/core/workspace/batch-workspace.js';
+import { computeCodeLenses } from '../../src/plugins/code-lens.js';
 import { buildProjectFormatContext } from '../../src/plugins/format.js';
 import { buildDist, type DistBuild } from './support/dist-build.js';
 
@@ -141,10 +143,30 @@ it('blocks formatting when compiler-selected metadata cannot be read (#478)', as
     expect(JSON.stringify(response.content)).toContain('Cannot determine the story format');
   }, ['--import', preload]);
   expect(readFileSync(story, 'utf8')).toBe(source);
+});
+
+it.each([
+  ['meta.tw', metadata('SugarCube')],
+  ['base.html', '<tw-storydata name="Imported" format="SugarCube" startnode="1">'
+    + '<tw-passagedata pid="1" name="Start"></tw-passagedata></tw-storydata>'],
+])('withholds formatting when the named source %s disappears (#536)', async (name, content) => {
+  const source = '::  Start\n';
+  const story = join(directory, 'story.tw');
+  const meta = join(directory, name);
+  writeFileSync(story, source);
+  writeFileSync(meta, content);
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources: ['story.tw', name] }));
+  expect(cli('format', '--check', 'story.tw').stderr).toContain(skipped);
   rmSync(meta);
-  const missing = cli('format', '--check');
-  expect(missing.status, missing.stderr).toBe(1);
-  expect(missing.stdout).toContain('story.tw');
+  for (const args of [['--check'], ['--check', 'story.tw'], ['story.tw']]) {
+    const result = cli('format', ...args);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain(`Cannot determine the story format: ${meta}`);
+  }
+  await expect(formatFiles('story.tw', directory)).rejects.toThrow(`Cannot determine the story format: ${meta}`);
+  expect(readFileSync(story, 'utf8')).toBe(source);
+  writeFileSync(meta, content);
+  expect(cli('format', '--check', 'story.tw').stderr).toContain(skipped);
 });
 
 it('uses compiler sources for implicit CLI and MCP selections, including case-variant Twee files (#479, #482)', async () => {
@@ -415,6 +437,53 @@ it.each([false, true])('reports an omitted imported start with compiler override
   });
 });
 
+it('requires the default Start in declared batch stories and accepts a valid alternative (#539)', () => {
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw"]}');
+  const story = join(directory, 'story.tw');
+  const source = ':: StoryTitle\nExample\n' + metadata('Spindle') + ':: StoryVariables\n:: Chapter\nReady\n';
+  writeFileSync(story, source);
+  const missing = cli('check', '--format=json');
+  expect(missing.status, missing.stdout).toBe(1);
+  expect(JSON.parse(missing.stdout).files[0].diagnostics).toEqual([
+    expect.objectContaining({ code: 'SP004', message: 'Starting passage "Start" not found.' }),
+  ]);
+  for (const fixed of [source + ':: Start\nReady\n', source.replace('"format":"Spindle"', '"format":"Spindle","start":"Chapter"')]) {
+    writeFileSync(story, fixed);
+    const result = cli('check', '--format=json');
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).files).toEqual([]);
+  }
+});
+
+it.each([
+  [':: StoryData\n{"start":"Missing"}\n', 'Start', 'meta.tw', /"Missing" not found/],
+  [':: StoryData\n{}\n', 'Start [Twine.private]', 'entry.tw', /"Start" .*left out/],
+])('uses the original entry location or publishes it once on the selection (#540)', async (data, entry, owner, message) => {
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["meta.tw","entry.tw","chapter.tw"]}');
+  writeFileSync(join(directory, 'meta.tw'), data);
+  writeFileSync(join(directory, 'entry.tw'), `:: StoryVariables\n:: ${entry}\n`);
+  writeFileSync(join(directory, 'chapter.tw'), ':: Chapter\nReady\n');
+  const diagnostic = expect.objectContaining({ code: 'SP004', message: expect.stringMatching(message) });
+  for (const files of [[], ['chapter.tw', owner], ['chapter.tw']]) {
+    const selected = files.length === 1;
+    const result = cli('check', '--format=json', ...files);
+    expect(result.status, result.stdout).toBe(1);
+    const report = JSON.parse(result.stdout).files;
+    expect(report).toEqual([expect.objectContaining({
+      uri: pathToFileURL(join(directory, selected ? 'chapter.tw' : owner)).href,
+      diagnostics: [diagnostic],
+    })]);
+    if (selected) expect(report[0].diagnostics[0].message).toContain(owner);
+  }
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'chapter.tw' } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual([
+      expect.objectContaining({ file: 'chapter.tw', code: 'SP004', message: expect.stringContaining(owner) }),
+    ]);
+  });
+});
+
 it('validates only effective imported HTML markup, including HTML-only stories (#529)', async () => {
   const config = join(directory, 'twee-ts.config.json');
   writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Chapter\n[[Start]]\n:: Start\nReady\n');
@@ -535,6 +604,68 @@ it('uses effective imported defaults and both compiler-allocated HTML scripts (#
   const authored = check('one.html', 'two.html', 'story.tw');
   expect(authored.stdout).toContain('SP200');
   expect(authored.stdout).not.toMatch(/SP100|SP202|SP203/);
+});
+
+it('checks and counts references in effective HTML passages (#537, #542)', async () => {
+  const config = join(directory, 'twee-ts.config.json');
+  const story = join(directory, 'story.tw');
+  const uri = pathToFileURL(story).href;
+  const text = ':: StoryVariables\n$score = 1\n:: Start\nReady\n';
+  writeFileSync(story, text);
+  writeFileSync(join(directory, 'base.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + '<tw-passagedata pid="1" name="Start">{print $score + $undeclared} $prose</tw-passagedata>'
+    + '<tw-passagedata pid="2" name="StoryVariables">$score = 3</tw-passagedata></tw-storydata>');
+  const check = (...args: string[]) => cli('check', '--format=json', ...args);
+  const expectImportedError = (result: ReturnType<typeof check>, file: string) => {
+    expect(result.status, result.stdout).toBe(1);
+    expect(JSON.parse(result.stdout).files).toEqual([expect.objectContaining({
+      uri: pathToFileURL(join(directory, file)).href,
+      diagnostics: [expect.objectContaining({ code: 'SP200', message: expect.stringMatching(/Start in .*base\.html: .*\$undeclared/) })],
+    })]);
+  };
+  writeFileSync(config, '{"sources":["base.html"]}');
+  expectImportedError(check(), 'base.html');
+  expectImportedError(check('base.html'), 'base.html');
+
+  // Leave the imported Start effective but use the editable defaults for its lens.
+  const authored = text.replace(':: Start\nReady\n', ':: Chapter\nReady\n');
+  writeFileSync(config, '{"sources":["base.html","story.tw"]}');
+  for (const [source, count] of [[authored, 1], [text, 0]] as const) {
+    writeFileSync(story, source);
+    const workspace = await createBatchWorkspace([story], new Map([[uri, source]]), undefined, directory);
+    try {
+      expect(computeCodeLenses(uri, workspace).find(lens => lens.range.start.line === 1)?.command.title)
+        .toBe(count ? '1 usage' : '0 usages');
+    } finally { workspace.dispose(); }
+    const result = check('story.tw');
+    if (count) expectImportedError(result, 'story.tw');
+    else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).files).toEqual([]);
+    }
+  }
+});
+
+it('reports project requirements at an HTML-only location (#538)', () => {
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["base.html"]}');
+  const html = join(directory, 'base.html');
+  const report = (variables: string) => {
+    writeFileSync(html, '<tw-storydata name="Imported" format="Spindle" format-version="0.59.0" startnode="1">'
+      + '<tw-passagedata pid="1" name="Start">Ready</tw-passagedata>' + variables + '</tw-storydata>');
+    return cli('check', '--format=json');
+  };
+  const missing = report('');
+  expect(missing.status, missing.stdout).toBe(1);
+  expect(JSON.parse(missing.stdout).files).toEqual([expect.objectContaining({
+    uri: pathToFileURL(html).href,
+    diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'SP001', severity: 'warning' }),
+      expect.objectContaining({ code: 'SP202', severity: 'error' }),
+    ]),
+  })]);
+  const fixed = report('<tw-passagedata pid="2" name="StoryVariables"></tw-passagedata>');
+  expect(fixed.status, fixed.stdout).toBe(0);
+  expect(JSON.parse(fixed.stdout).files[0].diagnostics).toEqual([expect.objectContaining({ code: 'SP001' })]);
 });
 
 it.each([['story.tw', true], ['story.tw2', false]])('checks Twee 2 input %s and preserves the legacy header (#494)', async (file, twee2Compat) => {

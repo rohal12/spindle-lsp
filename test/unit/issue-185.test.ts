@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import { fileURLToPath } from 'node:url';
-import { StoryBuilder, compile } from '@rohal12/twee-ts';
+import { StoryBuilder, compile, parseTwee, startPassageDiagnostics } from '@rohal12/twee-ts';
 import { openPlaySession } from '@rohal12/spindle/play';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
@@ -101,4 +101,18 @@ it.each(['"Start":"Hall"', '"start":"Hall","start":null'])('keeps the compiler e
   const builder = new StoryBuilder();
   builder.add({ name: 'StoryData', tags: [], text: changed.split('\n')[1] }, []);
   expect(builder.build().twine2.start).toBe('Hall');
+});
+
+it('replaces a null start in place when renaming the default entry (#541)', () => {
+  const text = ':: StoryData\n' + String.raw`{"format":"Spindle","St\u0061rt" : null,"nested":{"start":null}}`
+    + '\n:: StoryVariables\n:: Start\nHello';
+  const doc = TextDocument.create(uri, 'twee', 0, text);
+  const edits = computeRename(uri, { line: 3, character: 4 }, 'Lobby', workspace(text));
+  const changed = TextDocument.applyEdits(doc, edits.get(uri)!);
+  expect(changed).toBe(text.replace(' : null', ' : "Lobby"').replace(':: Start', ':: Lobby'));
+  const builder = new StoryBuilder();
+  for (const passage of parseTwee(changed).passages) builder.add(passage, []);
+  const story = builder.build();
+  expect(story.twine2.start).toBe('Lobby');
+  expect(startPassageDiagnostics(story)).toEqual([]);
 });

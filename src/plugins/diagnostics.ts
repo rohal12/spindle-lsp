@@ -117,22 +117,30 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
 
   const story = storyReport(workspace);
   const projectOwner = options?.projectDiagnosticOwner;
-  attempt(() => declarationDiagnostics(doc, workspace, projectOwner ?? story.diagnosticOwner));
-  if (uri === (projectOwner ?? story.diagnosticOwner)) {
+  const owner = projectOwner ?? story.diagnosticOwner;
+  attempt(() => declarationDiagnostics(doc, workspace, owner));
+  if (uri === owner) {
     const anchor = documentAnchor(doc);
     for (const imported of story.importedMarkup) {
       diagnostics.push(makeDiag(anchor, imported.code, imported.message));
     }
-  }
-  if (uri === (projectOwner ?? story.metadata.entryFallbackOwner)) {
-    const range = doc.passages[0]?.passage.nameRange ?? documentAnchor(doc);
-    for (const message of story.metadata.entryFallback) {
-      diagnostics.push(makeDiag(range, DiagnosticCode.MissingEntryPassage, message));
+    if ((uri === story.diagnosticOwner && doc.passages.length) || workspace.isCompilerHtmlSource(uri)) {
+      attempt(() => versionDiagnostics(doc, workspace));
+      attempt(() => storyVariablesDiagnostics(doc, story, workspace));
     }
-    const entry = story.metadata.configuredEntry;
-    if (entry && options?.selectedDocuments && !options.selectedDocuments.has(entry.uri)) {
+  }
+  const entry = story.metadata.entry;
+  const selected = options?.selectedDocuments;
+  if (entry && (!entry.batchOnly || selected)) {
+    const authored = entry.location?.uri === uri ? entry.location : undefined;
+    const fallbackOwner = entry.location && (!selected || selected.has(entry.location.uri))
+      ? undefined : projectOwner ?? story.metadata.entryFallbackOwner;
+    if (authored || uri === fallbackOwner) {
+      const range = authored?.range ?? doc.passages[0]?.passage.nameRange ?? documentAnchor(doc);
+      const source = authored ? undefined : entry.location?.uri ?? entry.importedUri;
+      const context = source ? `In ${fileURLToPath(source)}: ` : '';
       for (const message of entry.messages) {
-        diagnostics.push(makeDiag(range, DiagnosticCode.MissingEntryPassage, `In ${fileURLToPath(entry.uri)}: ${message}`));
+        diagnostics.push(makeDiag(range, DiagnosticCode.MissingEntryPassage, context + message));
       }
     }
   }
@@ -149,8 +157,6 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
     attempt(() => argumentDiagnostics(passage, workspace, getPassageNames));
     attempt(() => widgetDiagnostics(passage, story, workspace, destinations));
   }
-  attempt(() => versionDiagnostics(uri, doc, story, workspace));
-  attempt(() => storyVariablesDiagnostics(uri, doc, story, workspace));
   attempt(() => arrayMemberDiagnostics(uri, workspace));
   attempt(() => linkDiagnostics(doc).filter(diagnostic => {
     const passage = doc.passageAt(diagnostic.range.start);
@@ -265,8 +271,6 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
   const destinations = new Map([...effective].map(passage => [passage.name, passage]));
   const namedDestinations = workspace.getPassageDestinations();
   let passageNames: ReadonlySet<string> | undefined;
-  const passages = [...effective]
-    .filter(isRuntimePassage).flatMap(passage => markups.get(passage) ?? []);
   const imported = new Map([...workspace.effectiveImportedMarkup()].map(({ passage, markup }) => [markup, passage]));
   const storyMarkup = workspace.getEffectiveStoryMarkup(markups);
   const validationPassages = storyMarkup.filter(({ passage }) => isRuntimePassage(passage));
@@ -275,6 +279,8 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     const storeVar = workspace.getEffectiveMacro(macro.name)?.storeVar;
     return storeVar ? { ...macro, storeVar } : macro;
   });
+  const variables = declarationsOf(workspace, 'StoryVariables');
+  const transients = declarationsOf(workspace, 'StoryTransients');
 
   // validateStoryMarkup hands back the `data-source-file` it was given: the index of the passage
   const markup = new Map<PassageMarkup, MarkupDiagnostic[]>();
@@ -311,6 +317,14 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     if (list) list.push(diagnostic);
     else markup.set(passage, [diagnostic]);
   }
+  for (const [passage, html] of imported) {
+    for (const diagnostic of checkVariableReferences(passage, { variables, transients, macros })) {
+      importedMarkup.push({
+        code: VARIABLE_CODES[diagnostic.code],
+        message: `${html.name} in ${fileURLToPath(html.sourceUri)}: ${diagnostic.message}`,
+      });
+    }
+  }
 
   const sources = widgetSources(storyMarkup, macros);
   const widgetList = [...sources].map(([definition, passage]) => ({ definition, passage }));
@@ -330,7 +344,7 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     diagnosticOwner: missingStoryVariablesOwner(workspace)
       ?? workspace.documents.getUris().find(uri => !workspace.isMacroSource(uri)),
     metadata: storyDataDiagnostics(documents, workspace),
-    passages,
+    passages: validationPassages,
     macros,
     toolingChildren: new Set(workspace.macros.getAllMacros()
       .filter(macro => macro.source === 'user')
@@ -340,19 +354,24 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     widgets,
     widgetList,
     widgetNamesByPassage,
-    variables: declarationsOf(workspace, 'StoryVariables'),
-    transients: declarationsOf(workspace, 'StoryTransients'),
+    variables,
+    transients,
     variableDiagnostics: new Map(),
   };
+}
+
+interface EntryReport {
+  location?: { uri: string; range: Range };
+  importedUri?: string;
+  messages: string[];
+  batchOnly: boolean;
 }
 
 /** Keep compiler-owned decoding and effective metadata semantics, including replacements. */
 function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: WorkspaceModel) {
   const located = new Map<DocumentMarkup, SpindleDiagnostic[]>();
-  const entryFallback: string[] = [];
   const report = {
-    located, entryFallback, entryFallbackOwner: documents[0]?.uri,
-    configuredEntry: undefined as { uri: string; messages: string[] } | undefined,
+    located, entryFallbackOwner: documents[0]?.uri, entry: undefined as EntryReport | undefined,
   };
   const data = workspace.getEffectiveAuthoredPassage('StoryData');
   const implicit = workspace.getEffectiveAuthoredPassage('Start') ?? workspace.getEffectiveImportedPassage('Start');
@@ -360,7 +379,8 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
   // Keep the compiler lazy for partial stories without metadata or an omitted
   // entry. The existing runtime-role index proves an ordinary Start usable.
   const configured = workspace.compilerStart;
-  if (!configured && !data && !imported && (!implicit || isRuntimePassage(implicit))) return report;
+  const declared = workspace.storyFormat !== undefined;
+  if (!configured && !data && !imported && (implicit ? isRuntimePassage(implicit) : !declared)) return report;
   const { StoryBuilder, startPassageDiagnostics } = createCompilerRequire(import.meta.url)('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const builder = new StoryBuilder();
   const sources = new Map(documents.flatMap(doc => doc.passages.map(passage => [passage.passage, passage] as const)));
@@ -394,11 +414,12 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
   const start = configured ?? (story.twine2.start || 'Start');
   const entry = workspace.getEffectiveAuthoredPassage(start);
   const importedEntry = workspace.getEffectiveImportedPassage(start);
-  // Partial editor workspaces need not yet have Start. A source-present
-  // implicit Start must still be checked for compiler omission.
-  const owner = !configured && story.twine2.start ? data ?? entry : entry;
+  // Check an absent implicit Start only for a declared story in batch mode.
+  const batchOnly = !configured && !story.twine2.start && !implicit;
+  if (batchOnly && !declared) return report;
+  const owner = !configured && (story.twine2.start || batchOnly) ? data ?? entry : entry;
   const markup = owner && sources.get(owner);
-  if (markup || configured || importedEntry || (imported && story.twine2.start)) {
+  if (markup || configured || importedEntry || (imported && story.twine2.start) || batchOnly) {
     let compiled = story;
     if (importedEntry) {
       builder.add(importedEntry, []);
@@ -407,17 +428,13 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
       compiled = { ...story, passages: story.passages.map(p => p.name === entry.name ? { ...p, tags: entry.tags ?? [] } : p) };
     }
     const diagnostics = startPassageDiagnostics(compiled, start);
-    if (markup) {
-      const list = located.get(markup.doc) ?? [];
-      list.push(...diagnostics.map(d => makeDiag(markup.passage.nameRange, DiagnosticCode.MissingEntryPassage, d.message)));
-      located.set(markup.doc, list);
-      if (configured && diagnostics.length) {
-        report.configuredEntry = { uri: markup.doc.uri, messages: diagnostics.map(d => d.message) };
-      }
-    } else {
-      const origin = importedEntry ?? imported;
-      const context = origin ? `In ${fileURLToPath(origin.sourceUri)}: ` : '';
-      entryFallback.push(...diagnostics.map(d => context + d.message));
+    if (diagnostics.length) {
+      report.entry = {
+        location: markup && { uri: markup.doc.uri, range: markup.passage.nameRange },
+        importedUri: (importedEntry ?? imported)?.sourceUri,
+        messages: diagnostics.map(d => d.message),
+        batchOnly,
+      };
     }
   }
   return report;
@@ -551,37 +568,38 @@ const VARIABLE_CODES: Record<VariableDiagnosticCode, DiagnosticCodeValue> = {
   'reserved-name': DiagnosticCode.ReservedVariableName,
 };
 
-function variableDiagnostics(passage: PassageMarkup, story: StoryReport): SpindleDiagnostic[] {
-  const { variables, transients } = story;
+function checkVariableReferences(passage: PassageMarkup, { variables, transients, macros }: Pick<StoryReport, 'variables' | 'transients' | 'macros'>): VariableDiagnostic[] {
   // Without a StoryVariables passage the story does not start (SP202); every `$name` would be undeclared
   if (!passage.isMarkup || COMPILER_PASSAGES.has(passage.passage.name) || (!variables && !transients)) return [];
 
+  return validateVariableReferences(
+    [{ name: passage.passage.name, content: passage.content, tags: passage.passage.tags }],
+    { variables: variables ?? new Map(), transients },
+    macros,
+  ).filter(diagnostic => variables || (diagnostic.code !== 'undeclared-variable' && diagnostic.code !== 'primitive-field'));
+}
+
+function variableDiagnostics(passage: PassageMarkup, story: StoryReport): SpindleDiagnostic[] {
   let found = story.variableDiagnostics.get(passage);
   if (!found) {
-    found = validateVariableReferences(
-      [{ name: passage.passage.name, content: passage.content, tags: passage.passage.tags }],
-      { variables: variables ?? new Map(), transients },
-      story.macros,
-    );
+    found = checkVariableReferences(passage, story);
     story.variableDiagnostics.set(passage, found);
   }
 
-  return found
-    .filter((diagnostic) => variables || (diagnostic.code !== 'undeclared-variable' && diagnostic.code !== 'primitive-field'))
-    .map((diagnostic) => {
-      const sigil = diagnostic.code === 'undeclared-transient' ? '%' : '$';
-      const data: DiagnosticData | undefined = diagnostic.code === 'undeclared-variable' || diagnostic.code === 'undeclared-transient'
-        ? { kind: 'undeclared-variable', name: diagnostic.name, sigil }
-        : undefined;
-      return makeDiag(passage.range(diagnostic.start, diagnostic.end), VARIABLE_CODES[diagnostic.code], diagnostic.message, data);
-    });
+  return found.map((diagnostic) => {
+    const sigil = diagnostic.code === 'undeclared-transient' ? '%' : '$';
+    const data: DiagnosticData | undefined = diagnostic.code === 'undeclared-variable' || diagnostic.code === 'undeclared-transient'
+      ? { kind: 'undeclared-variable', name: diagnostic.name, sigil }
+      : undefined;
+    return makeDiag(passage.range(diagnostic.start, diagnostic.end), VARIABLE_CODES[diagnostic.code], diagnostic.message, data);
+  });
 }
 
 // ---------------------------------------------------------------------------
 // StoryVariables declarations (SP202, SP207) and array members (SP206)
 // ---------------------------------------------------------------------------
 
-function storyVariablesDiagnostics(uri: string, doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
+function storyVariablesDiagnostics(doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
   const diagnostics: SpindleDiagnostic[] = [];
 
   // SP202: Spindle refuses to start without a StoryVariables passage, whether
@@ -589,11 +607,11 @@ function storyVariablesDiagnostics(uri: string, doc: DocumentMarkup, story: Stor
   // A project that does not declare its story format is still being edited,
   // so there it requires a variable usage and stays informational; a declared
   // Spindle story gets an error, since it cannot start.
-  if (!workspace.variables.hasStoryVariables() && uri === story.diagnosticOwner) {
+  if (!workspace.variables.hasStoryVariables()) {
     const declared = workspace.storyFormat !== undefined;
     if (declared || storyUsesVariables(story)) {
       const diagnostic = makeDiag(
-        doc.passages[0].passage.range,
+        doc.passages[0]?.passage.range ?? documentAnchor(doc),
         DiagnosticCode.NoStoryVariables,
         'No StoryVariables passage found. Declare all story variables with default values in a StoryVariables passage.',
       );
@@ -673,11 +691,12 @@ function arrayMemberDiagnostics(uri: string, workspace: WorkspaceModel): Spindle
  * (missingStoryVariablesOwner). An undetectable version
  * raises nothing.
  */
-function versionDiagnostics(uri: string, doc: DocumentMarkup, story: StoryReport, workspace: WorkspaceModel): SpindleDiagnostic[] {
+function versionDiagnostics(doc: DocumentMarkup, workspace: WorkspaceModel): SpindleDiagnostic[] {
   const target: SpindleTarget = workspace.target;
-  if (target.supported || uri !== story.diagnosticOwner) return [];
-  const first = doc.passages[0].passage;
-  return [makeDiag({ start: first.range.start, end: first.headerEnd.end }, DiagnosticCode.UnsupportedSpindleVersion, unsupportedVersionMessage(target))];
+  if (target.supported) return [];
+  const first = doc.passages[0]?.passage;
+  const range = first ? { start: first.range.start, end: first.headerEnd.end } : documentAnchor(doc);
+  return [makeDiag(range, DiagnosticCode.UnsupportedSpindleVersion, unsupportedVersionMessage(target))];
 }
 
 // ---------------------------------------------------------------------------
