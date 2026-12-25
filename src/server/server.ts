@@ -206,12 +206,33 @@ export function startServer(args: string[]): void {
       }
       return true;
     };
+    const captureEditor = (uri: string) => {
+      const document = documents.get(uri);
+      const version = document?.version;
+      return () => documents.get(uri) === document && document?.version === version;
+    };
     const pluginConnection = gateConnection(connection, async method => {
       await initialScan;
       if (!canRunRequest(method)) return false;
       await model.refreshMediaDestinations();
       return canRunRequest(method);
-    }, resolveRequestUri);
+    }, resolveRequestUri, (method, requestedUri) => {
+      if (method !== 'onDocumentFormatting' && method !== 'onDocumentRangeFormatting') return;
+      const editor = openDocumentUri(requestedUri);
+      const requestedIsCurrent = captureEditor(requestedUri);
+      const aliasIsCurrent = editor && editor !== requestedUri ? captureEditor(editor) : undefined;
+      return {
+        isCurrent: () => requestedIsCurrent() && (aliasIsCurrent?.() ?? true),
+        captureDispatch(uri) {
+          const revision = scanRevision;
+          const text = model.documents.getText(uri);
+          const editorIsCurrent = captureEditor(uri);
+          return () => scanRevision === revision && canRunRequest(method)
+            && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method) === uri
+            && editorIsCurrent();
+        },
+      };
+    });
 
     // Initialize each plugin with context
     const workspaceEdit = params.capabilities.workspace?.workspaceEdit;
@@ -319,7 +340,8 @@ export function startServer(args: string[]): void {
       ...extraFiles.map(path => watcher(path, escape(basename(path)))),
       ...[...compilerContextPaths].map(path => watcher(path, escape(basename(path)))),
     ];
-    if (compilerProject?.format) {
+    // The compiler's search list omits default directories that do not exist yet.
+    if (compilerProject?.formatDirs) {
       watchers.push({
         globPattern: { baseUri: fsPathToUri(root), pattern: '*' },
         kind: WatchKind.Create | WatchKind.Delete,
@@ -692,7 +714,7 @@ export function startServer(args: string[]): void {
       }
       if ([...compilerFormatDirs].some(dir => isWithin(fsPath, dir))) rootsChanged = true;
       const membershipChange = change.type !== FileChangeType.Changed;
-      if (compilerProject?.format && membershipChange && dirname(fsPath) === realProjectRoot) rootsChanged = true;
+      if (compilerProject?.formatDirs && membershipChange && dirname(fsPath) === realProjectRoot) rootsChanged = true;
       if (compilerContextPaths.has(fsPath) || (membershipChange
         && [...compilerInputs].some(input => isWithin(fsPath, input)))) rootsChanged = true;
       const configFile = isConfigFileUri(change.uri);

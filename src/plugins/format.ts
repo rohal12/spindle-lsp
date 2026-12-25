@@ -74,7 +74,7 @@ export async function buildProjectFormatContext(
       target: workspace.target,
       isBlock: snapshotIsBlock(workspace),
       tagAliases: workspace.tagAliases,
-      legacyFiles: new Set(files.filter(path => workspace.usesTwee2(pathToFileURL(path).href))),
+      legacyFiles: new Set(files.filter(path => workspace.isLegacyFormatSource(pathToFileURL(path).href))),
     };
   } finally {
     workspace.dispose();
@@ -335,7 +335,7 @@ export const formatPlugin: SpindlePlugin = {
 
     function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] | null {
       const languageId = ctx.documentLanguageId?.(uri);
-      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.isCompilerHtmlSource(uri) || ctx.workspace.usesTwee2(uri)) return [];
+      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.isCompilerHtmlSource(uri) || ctx.workspace.isLegacyFormatSource(uri)) return [];
       if (!ctx.workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];

@@ -18,6 +18,7 @@ await build({
     // Loaded lazily by the play tools; bundling would break spindle/play's worker URLs.
     '@rohal12/spindle/play',
     'happy-dom',
+    'koffi',
     '@rohal12/twee-ts',
   ],
   define: {

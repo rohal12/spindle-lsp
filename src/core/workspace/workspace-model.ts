@@ -307,6 +307,11 @@ export class WorkspaceModel extends EventEmitter {
     return usesTwee2(selected, this.compilerProject);
   }
 
+  isLegacyFormatSource(uri: string): boolean {
+    const disk = this.diskUri(uri);
+    return this.usesTwee2(uri) || (disk.startsWith('file:') && usesTwee2(fileURLToPath(disk)));
+  }
+
   /** Share one allocation between diagnostics and requests for this revision. */
   refreshMediaDestinations(): Promise<void> | undefined {
     const project = this.compilerProject;

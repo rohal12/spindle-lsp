@@ -53,6 +53,10 @@ const GATED_LANGUAGE_FEATURES: Record<string, readonly string[]> = {
 
 type Handler = (...args: unknown[]) => unknown;
 type RequestUri = (uri: string, method: string, position?: Position) => string | undefined;
+type CaptureRequest = (method: string, requestedUri: string) => {
+  isCurrent(): boolean;
+  captureDispatch(uri: string): () => boolean;
+} | undefined;
 
 /**
  * A view of `target` whose `methods` register their handler (the first
@@ -65,6 +69,7 @@ function gateRegistrations<T extends object>(
   enabled: (method: string) => boolean | Promise<boolean>,
   nested: Record<string, (value: object) => object> = {},
   requestUri?: RequestUri,
+  captureRequest?: CaptureRequest,
 ): T {
   return new Proxy(target, {
     get(obj, prop, receiver) {
@@ -77,16 +82,23 @@ function gateRegistrations<T extends object>(
         return (handler: Handler, ...rest: unknown[]) =>
           Reflect.apply(value as Handler, obj, [
             (...args: unknown[]) => {
+              const params = args[0] as { textDocument?: { uri: string }; position?: Position } | undefined;
+              const snapshot = params?.textDocument && captureRequest?.(prop, params.textDocument.uri);
               const allowed = enabled(prop);
               const answer = (yes: boolean) => {
-                if (!yes) return null;
-                const params = args[0] as { textDocument?: { uri: string }; position?: Position } | undefined;
+                if (!yes || (snapshot && !snapshot.isCurrent())) return null;
                 if (params?.textDocument && requestUri) {
-                  const uri = requestUri(params.textDocument.uri, prop, params.position);
+                  const requestedUri = params.textDocument.uri;
+                  const uri = requestUri(requestedUri, prop, params.position);
                   if (uri === undefined) return null;
-                  if (uri !== params.textDocument.uri) args[0] = {
+                  if (uri !== requestedUri) args[0] = {
                     ...params, textDocument: { ...params.textDocument, uri },
                   };
+                  if (snapshot) {
+                    const dispatchIsCurrent = snapshot.captureDispatch(uri);
+                    return Promise.resolve(handler(...args)).then(result =>
+                      snapshot.isCurrent() && dispatchIsCurrent() ? result : null);
+                  }
                 }
                 return handler(...args);
               };
@@ -116,6 +128,7 @@ export function gateConnection(
   connection: Connection,
   enabled: (method: string) => boolean | Promise<boolean>,
   requestUri?: RequestUri,
+  captureRequest?: CaptureRequest,
 ): Connection {
   const languageFeatures: Record<string, (value: object) => object> = {};
   for (const [feature, methods] of Object.entries(GATED_LANGUAGE_FEATURES)) {
@@ -123,5 +136,5 @@ export function gateConnection(
   }
   return gateRegistrations(connection, GATED_REQUESTS, enabled, {
     languages: value => gateRegistrations(value, [], enabled, languageFeatures),
-  }, requestUri);
+  }, requestUri, captureRequest);
 }

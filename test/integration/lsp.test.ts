@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
-import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, unlinkSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, unlinkSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import {
   StreamMessageWriter,
   ResponseError,
   ErrorCodes,
+  WatchKind,
   type MessageConnection,
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
@@ -723,8 +724,9 @@ async function startLsp(
   initializationOptions: Record<string, unknown> = {},
   capabilities: Record<string, unknown> = {},
   folders?: string[],
+  nodeArgs: string[] = [],
 ): Promise<LspSession> {
-  const proc = spawn(process.execPath, [serverBundle, '--stdio'], {
+  const proc = spawn(process.execPath, [...nodeArgs, serverBundle, '--stdio'], {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   proc.stderr!.resume();
@@ -1785,6 +1787,89 @@ describe('Integration: LSP server over stdio', () => {
     await watchedFileChanged(session, uriFor(folder, 'format.js'), 2);
     await session.waitForDiagnostics(uri, items => items.length === 0, before);
     expect(await format()).toBeNull();
+  });
+
+  it.each(['configured', 'default'])('recovers editor formatting when a missing %s compiler format appears (#563)', async search => {
+    const configured = search === 'configured';
+    const dir = makeTempWorkspace({
+      'story.tw': '::  Start\n{unknownMacro}\n',
+      'twee-ts.config.json': JSON.stringify({
+        sources: ['story.tw'], formatId: 'pinned', useDefaultFormatIndices: false,
+        ...(configured ? { formatPaths: ['formats'] } : {}),
+      }),
+    });
+    const formats = configured ? 'formats' : 'storyformats';
+    const folder = join(dir, formats, 'pinned');
+    if (configured) mkdirSync(folder, { recursive: true });
+    const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
+      dynamicRegistration: true, relativePatternSupport: true,
+    } } });
+    const uri = uriFor(dir, 'story.tw');
+    const format = () => session.conn.sendRequest<TextEdit[] | null>('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(await format()).toBeNull();
+    expect(session.errors).toEqual([expect.stringContaining('compiler format override "pinned"')]);
+    await expect.poll(() => session.watchers).toContainEqual(configured ? {
+      globPattern: { baseUri: pathToFileURL(dir).href, pattern: 'formats/**/*' },
+    } : {
+      globPattern: { baseUri: pathToFileURL(dir).href, pattern: '*' },
+      kind: WatchKind.Create | WatchKind.Delete,
+    });
+    if (!configured) mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'format.js'), `window.storyFormat(${JSON.stringify({
+      name: 'Spindle', version: '2.0.0', source: '<html><head></head><body>{{STORY_DATA}}</body></html>',
+    })});`);
+    await watchedFileChanged(session, configured ? uriFor(folder, 'format.js') : uriFor(dir, formats), 1);
+    await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(await format()).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Start') })]);
+  });
+
+  it.each(['formatting', 'rangeFormatting'])('discards %s edits when the buffer changes on the server (#565)', async method => {
+    const source = '::  Start\nInitial draft\n';
+    const changed = '::  Start\nNewer draft {unknownMacro}\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': source, '.prettierrc.json': '{}' });
+    const ready = join(dir, 'formatter-ready');
+    const release = join(dir, 'formatter-release');
+    const preload = join(dir, 'pause.mjs');
+    writeFileSync(preload, `
+      import fs from 'node:fs/promises';
+      import { existsSync, writeFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { setTimeout } from 'node:timers/promises';
+      delete process.env.SPINDLE_LSP_TRUSTED_FORMAT;
+      const read = fs.readFile;
+      fs.readFile = async (path, ...args) => {
+        if (path === ${JSON.stringify(join(dir, '.prettierrc.json'))}) {
+          writeFileSync(${JSON.stringify(ready)}, '');
+          while (!existsSync(${JSON.stringify(release)})) await setTimeout(10);
+        }
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports();
+    `);
+    const session = await startLsp(dir, {}, {}, undefined, ['--import', preload]);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, source);
+    const format = () => session.conn.sendRequest<TextEdit[] | null>(`textDocument/${method}`, {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+      ...(method === 'rangeFormatting' && { range: {
+        start: { line: 0, character: 0 }, end: { line: 0, character: 9 },
+      } }),
+    });
+    const pending = format();
+    try {
+      await expect.poll(() => existsSync(ready), { timeout: 4000 }).toBe(true);
+      await didChangeFull(session, uri, 2, changed);
+      await session.waitForDiagnostics(uri, hasCode('SP100'));
+    } finally {
+      writeFileSync(release, '');
+      await pending;
+    }
+    expect(await pending).toBeNull();
+    const edits = await format();
+    expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 2, changed), edits ?? []))
+      .toBe(':: Start\nNewer draft {unknownMacro}\n');
   });
 
   it('refreshes compiler-selected external JavaScript macros without discovering excluded scripts (#480)', async () => {
