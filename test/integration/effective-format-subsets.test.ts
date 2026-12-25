@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { closeSync, fchmodSync, fchownSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fchownSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1132,8 +1132,15 @@ it.skipIf(process.platform !== 'linux')('formats with no GNU cp or Python and re
     cwd: directory, encoding: 'utf8', env: { ...process.env, PATH: bin },
   });
   expect(result.status, result.stderr).toBe(0);
-  expect(readFileSync(path, 'utf8')).toBe(':: Start\n');
-  expect(statSync(path)).toMatchObject(expected);
+  const formatted = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const metadata = fstatSync(formatted);
+    expect(metadata.isFile()).toBe(true);
+    expect(metadata).toMatchObject(expected);
+    expect(readFileSync(formatted, 'utf8')).toBe(':: Start\n');
+  } finally {
+    closeSync(formatted);
+  }
 });
 
 it.skipIf(process.platform !== 'linux')('preserves named access ACL entries during formatting', (context) => {
