@@ -14,6 +14,7 @@ import {
   StreamMessageWriter,
   ResponseError,
   ErrorCodes,
+  WatchKind,
   type MessageConnection,
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
@@ -1788,15 +1789,18 @@ describe('Integration: LSP server over stdio', () => {
     expect(await format()).toBeNull();
   });
 
-  it('recovers editor formatting when a missing compiler format appears (#563)', async () => {
+  it.each(['configured', 'default'])('recovers editor formatting when a missing %s compiler format appears (#563)', async search => {
+    const configured = search === 'configured';
     const dir = makeTempWorkspace({
       'story.tw': '::  Start\n{unknownMacro}\n',
       'twee-ts.config.json': JSON.stringify({
-        sources: ['story.tw'], formatId: 'pinned', formatPaths: ['formats'], useDefaultFormatIndices: false,
+        sources: ['story.tw'], formatId: 'pinned', useDefaultFormatIndices: false,
+        ...(configured ? { formatPaths: ['formats'] } : {}),
       }),
     });
-    const folder = join(dir, 'formats', 'pinned');
-    mkdirSync(folder, { recursive: true });
+    const formats = configured ? 'formats' : 'storyformats';
+    const folder = join(dir, formats, 'pinned');
+    if (configured) mkdirSync(folder, { recursive: true });
     const session = await startLsp(dir, {}, { workspace: { didChangeWatchedFiles: {
       dynamicRegistration: true, relativePatternSupport: true,
     } } });
@@ -1806,10 +1810,17 @@ describe('Integration: LSP server over stdio', () => {
     });
     expect(await format()).toBeNull();
     expect(session.errors).toEqual([expect.stringContaining('compiler format override "pinned"')]);
+    await expect.poll(() => session.watchers).toContainEqual(configured ? {
+      globPattern: { baseUri: pathToFileURL(dir).href, pattern: 'formats/**/*' },
+    } : {
+      globPattern: { baseUri: pathToFileURL(dir).href, pattern: '*' },
+      kind: WatchKind.Create | WatchKind.Delete,
+    });
+    if (!configured) mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, 'format.js'), `window.storyFormat(${JSON.stringify({
       name: 'Spindle', version: '2.0.0', source: '<html><head></head><body>{{STORY_DATA}}</body></html>',
     })});`);
-    await watchedFileChanged(session, uriFor(folder, 'format.js'), 1);
+    await watchedFileChanged(session, configured ? uriFor(folder, 'format.js') : uriFor(dir, formats), 1);
     await session.waitForDiagnostics(uri, hasCode('SP100'));
     expect(await format()).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Start') })]);
   });

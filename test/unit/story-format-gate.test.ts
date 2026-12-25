@@ -84,6 +84,27 @@ describe('gateConnection', () => {
     expect(calls.map(c => c.handler())).toEqual([null, null, null]);
   });
 
+  it('discards a formatting request when the editor changes while authorization is pending', async () => {
+    const { connection, calls } = recordingConnection();
+    let finishAuthorization!: (allowed: boolean) => void;
+    const authorization = new Promise<boolean>(resolve => { finishAuthorization = resolve; });
+    let version = 1;
+    let invoked = false;
+    gateConnection(connection, () => authorization, requested => requested, () => {
+      const originalVersion = version;
+      return {
+        isCurrent: () => version === originalVersion,
+        captureDispatch: () => () => true,
+      };
+    }).onDocumentRangeFormatting(() => { invoked = true; return []; });
+    const pending = calls[0].handler(params);
+    version++;
+    finishAuthorization(true);
+    expect(await pending).toBeNull();
+    expect(invoked).toBe(false);
+    expect(await calls[0].handler(params)).toEqual([]);
+  });
+
   it('leaves other connection methods alone', () => {
     const { connection, calls } = recordingConnection();
     const gated = gateConnection(connection, () => false);

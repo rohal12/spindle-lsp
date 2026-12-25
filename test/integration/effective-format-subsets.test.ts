@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { chmodSync, chownSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fchmodSync, fchownSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1114,19 +1114,26 @@ it.skipIf(process.platform !== 'linux')('formats with no GNU cp or Python and re
   mkdirSync(bin);
   const busybox = spawnSync('which', ['busybox'], { encoding: 'utf8' }).stdout?.trim();
   if (busybox) symlinkSync(busybox, join(bin, 'cp'));
-  writeFileSync(path, '::  Start\n');
-  const original = statSync(path);
-  const group = process.getgroups?.().find(gid => gid !== original.gid) ?? original.gid;
-  if (group !== original.gid) chownSync(path, original.uid, group);
-  chmodSync(path, 0o2755);
-  const mode = statSync(path).mode;
-  expect(mode & 0o7777).toBe(0o2755);
+  const fd = openSync(path, 'wx');
+  let expected;
+  try {
+    writeFileSync(fd, '::  Start\n');
+    const { uid, gid } = fstatSync(fd);
+    const group = process.getgroups?.().find(candidate => candidate !== gid) ?? gid;
+    if (group !== gid) fchownSync(fd, uid, group);
+    fchmodSync(fd, 0o2755);
+    const { mode } = fstatSync(fd);
+    expect(mode & 0o7777).toBe(0o2755);
+    expected = { mode, uid, gid: group };
+  } finally {
+    closeSync(fd);
+  }
   const result = spawnSync(process.execPath, [dist.executable, 'format', 'story.tw'], {
     cwd: directory, encoding: 'utf8', env: { ...process.env, PATH: bin },
   });
   expect(result.status, result.stderr).toBe(0);
   expect(readFileSync(path, 'utf8')).toBe(':: Start\n');
-  expect(statSync(path)).toMatchObject({ mode, uid: original.uid, gid: group });
+  expect(statSync(path)).toMatchObject(expected);
 });
 
 it.skipIf(process.platform !== 'linux')('preserves named access ACL entries during formatting', (context) => {
