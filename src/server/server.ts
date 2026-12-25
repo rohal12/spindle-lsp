@@ -211,7 +211,19 @@ export function startServer(args: string[]): void {
       if (!canRunRequest(method)) return false;
       await model.refreshMediaDestinations();
       return canRunRequest(method);
-    }, resolveRequestUri);
+    }, resolveRequestUri, (method, requestedUri, uri) => {
+      if (method !== 'onDocumentFormatting' && method !== 'onDocumentRangeFormatting') return;
+      const revision = scanRevision;
+      const text = model.documents.getText(uri);
+      const editors = [...new Set([requestedUri, uri])].map(key => {
+        const document = documents.get(key);
+        return { key, document, version: document?.version };
+      });
+      return () => scanRevision === revision && canRunRequest(method)
+        && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method) === uri
+        && editors.every(({ key, document, version }) =>
+          documents.get(key) === document && document?.version === version);
+    });
 
     // Initialize each plugin with context
     const workspaceEdit = params.capabilities.workspace?.workspaceEdit;
@@ -692,7 +704,8 @@ export function startServer(args: string[]): void {
       }
       if ([...compilerFormatDirs].some(dir => isWithin(fsPath, dir))) rootsChanged = true;
       const membershipChange = change.type !== FileChangeType.Changed;
-      if (compilerProject?.format && membershipChange && dirname(fsPath) === realProjectRoot) rootsChanged = true;
+      if ((compilerProject?.format || compilerProject?.unresolvedFormat)
+        && membershipChange && dirname(fsPath) === realProjectRoot) rootsChanged = true;
       if (compilerContextPaths.has(fsPath) || (membershipChange
         && [...compilerInputs].some(input => isWithin(fsPath, input)))) rootsChanged = true;
       const configFile = isConfigFileUri(change.uri);

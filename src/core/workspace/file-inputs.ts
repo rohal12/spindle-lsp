@@ -140,7 +140,10 @@ export async function resolveInputTargets(
     const root = findProjectRoot(realpathSync.native(cwd));
     const compilerProject = await readCompilerProject(root);
     const stories = compilerProject?.sources
-      ? [...compilerProject.sources].filter(([, kind]) => kind === 'story').map(([path]) => path)
+      ? [...compilerProject.sources]
+        .filter(([path, kind]) => kind === 'story' && (!tweeOnly
+          || (isWithin(path, root) && isWithin(compilerProject.sourcePaths?.get(path) ?? path, root))))
+        .map(([path]) => path)
       : (await findProjectFiles(root, TWEE_SOURCE_GLOB)).filter(path => findProjectRoot(dirname(path), root) === root);
     const selected = new Map(stories.map(path => [path, compilerProject?.sourcePaths?.get(path) ?? path]));
     if (!tweeOnly && selected.size === 0) {

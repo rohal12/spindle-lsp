@@ -26,6 +26,7 @@ export interface CompilerProject {
   compilerOwnedNames?: ReadonlySet<string>;
   inputs: readonly string[];
   formatDirs?: readonly string[];
+  unresolvedFormat?: string;
   tagAliases?: TagAliases;
   startPassage?: string;
   twee2Compat?: boolean;
@@ -34,6 +35,9 @@ export interface CompilerProject {
 }
 
 export function compilerFormatError(project: CompilerProject | undefined): Error | undefined {
+  if (project?.unresolvedFormat) {
+    return new Error(`Cannot determine the story format: compiler format override "${project.unresolvedFormat}" could not be resolved locally.`);
+  }
   return project?.formatErrors?.values().next().value;
 }
 
@@ -160,7 +164,8 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
 
   if (config.formatId) {
     const { format, dirs } = await probeFormat(root, file);
-    project.format = format ?? { name: config.formatId, isTwine2: false };
+    project.format = format;
+    if (!format) project.unresolvedFormat = config.formatId;
     project.formatDirs = format ? [...dirs, dirname(format.filename)] : dirs;
   }
   return project;

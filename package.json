@@ -23,6 +23,7 @@
     "@rohal12/twee-ts": "^2.1.0",
     "glob": "^15.0.2",
     "happy-dom": "^21.0.4",
+    "koffi": "3.5.1",
     "minimatch": "^11.0.16",
     "vscode-languageserver": "^11.0.2",
     "vscode-languageserver-textdocument": "^1.0.16",

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -105,6 +105,49 @@ it.each(['SugarCube', 'Spindle'])('gates edits using the compiler-selected %s fo
     expect(checked.stderr).toContain(skipped);
     expect(formatted.stderr).toContain(skipped);
   }
+});
+
+it('reports an unresolved compiler format override as an error (#563)', async () => {
+  const story = join(directory, 'story.tw');
+  const input = metadata('Spindle') + '::  Start\n';
+  writeFileSync(story, input);
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({
+    sources: ['story.tw'], formatId: 'missing-spindle', useDefaultFormatIndices: false,
+  }));
+  for (const [args, exitCode] of [[['check', '--format=json'], 1], [['format', 'story.tw'], 2]] as const) {
+    const result = cli(...args);
+    expect(result.status, result.stderr).toBe(exitCode);
+    expect(result.stderr).toContain('compiler format override "missing-spindle"');
+  }
+  await withMcp(async client => {
+    for (const name of ['spindle_check', 'spindle_format']) {
+      const result = await client.callTool({ name, arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('missing-spindle');
+    }
+  });
+  expect(readFileSync(story, 'utf8')).toBe(input);
+});
+
+it('limits default formatting to compiler sources inside the project', async () => {
+  const project = join(directory, 'project');
+  mkdirSync(project);
+  const local = join(project, 'story.tw');
+  const external = join(directory, 'shared.tw');
+  const input = '::  Start\n';
+  symlinkSync(external, join(project, 'alias.tw'));
+  writeFileSync(external, input);
+  writeFileSync(join(project, 'twee-ts.config.json'), '{"sources":["story.tw","alias.tw"]}');
+  writeFileSync(local, input);
+  const result = cliFrom(project, 'format');
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(local, 'utf8')).toBe(':: Start\n');
+  expect(readFileSync(external, 'utf8')).toBe(input);
+  writeFileSync(local, input);
+  expect(await formatFiles(undefined, project)).toMatchObject({ formatted: 1 });
+  expect(readFileSync(external, 'utf8')).toBe(input);
+  expect(cliFrom(project, 'format', 'alias.tw').status).toBe(0);
+  expect(readFileSync(external, 'utf8')).toBe(':: Start\n');
 });
 
 it('blocks formatting when compiler-selected metadata cannot be read (#478)', async () => {
@@ -1058,12 +1101,64 @@ except OSError as error:
   writeFileSync(path, source);
   const bin = join(directory, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'cp'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   await withMcp(async client => {
     const response = await client.callTool({ name: 'spindle_format', arguments: { path: 'story.tw' } });
     expect(response.isError, JSON.stringify(response.content)).toBeFalsy();
-  }, [], { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` });
+  }, [], { ...process.env, PATH: bin });
   expectFormattedWithAttribute();
+});
+
+it.skipIf(process.platform !== 'linux')('formats with no GNU cp or Python and retains mode and ownership (#564, #567)', () => {
+  const path = join(directory, 'story.tw');
+  const bin = join(directory, 'bin');
+  mkdirSync(bin);
+  const busybox = spawnSync('which', ['busybox'], { encoding: 'utf8' }).stdout?.trim();
+  if (busybox) symlinkSync(busybox, join(bin, 'cp'));
+  writeFileSync(path, '::  Start\n');
+  const original = statSync(path);
+  const group = process.getgroups?.().find(gid => gid !== original.gid) ?? original.gid;
+  if (group !== original.gid) chownSync(path, original.uid, group);
+  chmodSync(path, 0o2755);
+  const mode = statSync(path).mode;
+  expect(mode & 0o7777).toBe(0o2755);
+  const result = spawnSync(process.execPath, [dist.executable, 'format', 'story.tw'], {
+    cwd: directory, encoding: 'utf8', env: { ...process.env, PATH: bin },
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(path, 'utf8')).toBe(':: Start\n');
+  expect(statSync(path)).toMatchObject({ mode, uid: original.uid, gid: group });
+});
+
+it.skipIf(process.platform !== 'linux')('preserves named access ACL entries during formatting', (context) => {
+  const file = join(directory, 'story.tw');
+  writeFileSync(file, '::  Start\n');
+  const set = spawnSync('setfacl', ['-m', 'u:12345:r--', file], { encoding: 'utf8' });
+  if ((set.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' || set.stderr?.includes('Operation not supported')) context.skip();
+  expect(set.status, set.stderr).toBe(0);
+  const readAcl = () => spawnSync('getfacl', ['-cn', file], { encoding: 'utf8' });
+  const before = readAcl();
+  expect(before.status, before.stderr).toBe(0);
+  expect(before.stdout).toContain('user:12345:r--');
+  const result = cli('format', 'story.tw');
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(file, 'utf8')).toBe(':: Start\n');
+  expect(readAcl()).toMatchObject({ status: 0, stdout: before.stdout });
+});
+
+it('skips canonical Twee 2 files through modern aliases in either selection order (#566)', async () => {
+  const target = join(directory, 'story.tw2');
+  const input = '::  Start\n';
+  writeFileSync(target, input);
+  symlinkSync(target, join(directory, 'alias.tw'));
+  for (const paths of [['alias.tw', 'story.tw2'], ['story.tw2', 'alias.tw'], ['alias.tw']]) {
+    const result = cli('format', '--check', ...paths);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain('Skipped Twee 2 sources');
+  }
+  const result = cli('format', 'alias.tw');
+  expect(result.status, result.stderr).toBe(0);
+  expect(await formatFiles('alias.tw', directory)).toMatchObject({ formatted: 0, skipped: expect.stringContaining('Twee 2') });
+  expect(readFileSync(target, 'utf8')).toBe(input);
 });
 
 it('checks the target project for an explicit Twee alias (#426)', async () => {
