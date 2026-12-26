@@ -69,8 +69,17 @@ function matchesPatterns(file: string, patterns: unknown, excludedPatterns: unkn
   return (Array.isArray(patterns) ? patterns : [patterns]).some(pattern => {
     if (typeof pattern !== 'string') return false;
     // Prettier applies exclusions with the matching file pattern's basename mode.
-    const options = { matchBase: !pattern.includes('/'), dot: true };
-    return minimatch(file, pattern, options)
-      && !excluded.some(exclude => typeof exclude === 'string' && minimatch(file, exclude, options));
+    const matchBase = !pattern.includes('/');
+    return matchesPattern(file, pattern, matchBase)
+      && !excluded.some(exclude => typeof exclude === 'string' && matchesPattern(file, exclude, matchBase));
+  });
+}
+
+function matchesPattern(file: string, pattern: string, matchBase: boolean): boolean {
+  if (!pattern.startsWith('./')) return minimatch(file, pattern, { matchBase, dot: true });
+  const glob = pattern.replace(/^(?:\.\/)+/, '');
+  // In basename mode Prettier tests the filename even against exclusions containing slashes.
+  return minimatch(matchBase ? basename(file) : file, glob, {
+    dot: true, nonegate: glob.startsWith('!('), nocomment: true,
   });
 }
