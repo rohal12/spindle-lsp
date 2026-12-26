@@ -1609,6 +1609,27 @@ describe('Integration: LSP server over stdio', () => {
     }
   });
 
+  it('indexes an open Twee 2 alias as legacy and skips formatting it (#570)', async () => {
+    const story = '::  Start\n:: Hall [chapter] <45,60>\n';
+    const dir = makeTempWorkspace({ 'story.tw': story });
+    symlinkSync('story.tw', join(dir, 'story.tw2'));
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw2');
+    await didOpen(session, uri, story);
+    expect(await documentSymbolNames(session, uri)).toEqual(['Start', 'Hall']);
+
+    const request = { textDocument: { uri }, options: { tabSize: 2, insertSpaces: true } };
+    const verifyFormatting = async () => {
+      expect(await session.conn.sendRequest('textDocument/formatting', request)).toEqual([]);
+      expect(await session.conn.sendRequest('textDocument/rangeFormatting', {
+        ...request, range: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } },
+      })).toEqual([]);
+    };
+    await verifyFormatting();
+    await didOpen(session, uriFor(dir, 'story.tw'), story);
+    await verifyFormatting();
+  });
+
   it('uses the Twee alias for Prettier overrides in the editor (#533)', async () => {
     const story = ':: JS [script]\nconst x="hello";\n:: Start\n';
     const dir = makeTempWorkspace({
@@ -2241,6 +2262,64 @@ describe('Integration: LSP server over stdio', () => {
     await verify(diskUri, 2);
   });
 
+  it.each([false, true])('retires an open alias buffer after a retarget (target already selected=%s) (#571)', async alreadySelected => {
+    const old = ':: Old\n';
+    const target = alreadySelected ? 'new.tw' : 'new.txt';
+    const sources = ['start.tw', 'alias.tw', ...(alreadySelected ? [target] : [])];
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': JSON.stringify({ sources }),
+      'start.tw': ':: Start\n',
+      'old.txt': old,
+      [target]: ':: New\n',
+    });
+    const alias = join(dir, 'alias.tw');
+    const uri = pathToFileURL(alias).href;
+    symlinkSync('old.txt', alias);
+    const session = await startLsp(dir);
+    await didOpen(session, uri, old);
+    const symbols = () => session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' });
+    expect(await symbols()).toContainEqual(expect.objectContaining({
+      name: 'Old', location: expect.objectContaining({ uri }),
+    }));
+
+    unlinkSync(alias);
+    symlinkSync(target, alias);
+    await session.conn.sendNotification('workspace/didChangeWatchedFiles', {
+      changes: alreadySelected ? [{ uri, type: 2 }] : [{ uri, type: 3 }, { uri, type: 1 }],
+    });
+    const names = async () => (await symbols()).map(symbol => symbol.name).sort();
+    await expect.poll(names).toEqual(['New', 'Start']);
+    await didChangeFull(session, uri, 2, ':: Stale edit\n');
+    expect(await names()).toEqual(['New', 'Start']);
+
+    await didClose(session, uri);
+    await didOpen(session, uri, ':: New edit\n');
+    expect(await names()).toEqual(['New edit', 'Start']);
+  });
+
+  it('clears and restores diagnostics when an open source changes compiler role (#572)', async () => {
+    const story = ':: Mixed\n{unknownMacro}\n';
+    const dir = makeTempWorkspace({ 'start.tw': ':: Start\n', 'mixed.tw': story });
+    symlinkSync('mixed.tw', join(dir, 'script.js'));
+    const configPath = join(dir, 'twee-ts.config.json');
+    const select = (source: string) => writeFileSync(configPath, JSON.stringify({ sources: ['start.tw', source] }));
+    select('mixed.tw');
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'mixed.tw');
+    await didOpen(session, uri, story);
+    await session.waitForDiagnostics(uri, hasCode('SP100'));
+
+    let from = session.publishes.length;
+    select('script.js');
+    await watchedFileChanged(session, pathToFileURL(configPath).href, 2);
+    await session.waitForDiagnostics(uri, diagnostics => diagnostics.length === 0, from);
+
+    from = session.publishes.length;
+    select('mixed.tw');
+    await watchedFileChanged(session, pathToFileURL(configPath).href, 2);
+    await session.waitForDiagnostics(uri, hasCode('SP100'), from);
+  });
+
   it('retains editor ownership on first save through a linked workspace (#446)', async () => {
     const dir = makeTempWorkspace({ 'package.json': '{}' });
     mkdirSync(join(dir, 'src'));
@@ -2428,6 +2507,32 @@ describe('Integration: LSP server over stdio', () => {
     await watchedFileChanged(session, configUri, 2);
     await session.waitForDiagnostics(uriFor(dir, 'story.tw'), hasCode('SP109'));
     expect(session.errors).toHaveLength(2);
+  });
+
+  it('reports mismatched macro names and retains valid macros on reload (#573)', async () => {
+    const config = 'spindle.config.json';
+    const mismatch = '{"macros":{"caption":{"name":"legend"}}}';
+    const story = ':: Start\n{caption}\n';
+    const dir = makeTempWorkspace({ 'story.tw': story, [config]: mismatch });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const configUri = uriFor(dir, config);
+    const message = 'macros.caption.name must match its mapping key';
+    await expect.poll(() => session.errors[0]).toContain(message);
+    await session.waitForDiagnostics(uri, hasCode('SP100'));
+
+    let from = session.publishes.length;
+    writeFileSync(join(dir, config), '{"macros":{"caption":{"name":"Caption"}}}');
+    await watchedFileChanged(session, configUri, 2);
+    await session.waitForDiagnostics(uri, lacksCode('SP100'), from);
+
+    writeFileSync(join(dir, config), mismatch);
+    await watchedFileChanged(session, configUri, 2);
+    await expect.poll(() => session.errors[1]).toContain(message);
+    from = session.publishes.length;
+    await didOpen(session, uri, story + '{missing}\n');
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP100'), from);
+    expect(diagnostics.filter(d => d.code === 'SP100').map(d => d.message)).toEqual(['Unknown macro {missing}.']);
   });
 
   it('scopes range edits and formats only story documents (#427, #428)', async () => {

@@ -31,6 +31,15 @@ macros:
     expect(result.macros.popup).toEqual({ block: true, subMacros: [] });
   });
 
+  it('rejects a declared macro name that differs from its mapping key (#573)', () => {
+    expect(() => parseConfig('{"macros":{"foo":{"name":"bar"}}}', 'json'))
+      .toThrow('macros.foo.name must match its mapping key');
+  });
+
+  it('accepts a declared macro name with different capitalization (#573)', () => {
+    expect(parseConfig('macros:\n  foo:\n    name: Foo\n', 'yaml').macros.foo).toEqual({ name: 'Foo' });
+  });
+
   it('returns empty macros for empty content', () => {
     const result = parseConfig('', 'yaml');
     expect(result.macros).toEqual({});
