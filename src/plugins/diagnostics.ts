@@ -1361,19 +1361,15 @@ export const diagnosticsPlugin: SpindlePlugin = {
   initialize(ctx: PluginContext) {
     // Per-code enable/disable map, e.g. { SP100: false }
     const isEnabled = (d: SpindleDiagnostic) => ctx.config.diagnostics?.[d.code] !== false;
-
-    const publishFor = (uri: string) => {
-      const diags = computeDiagnostics(uri, ctx.workspace);
-      ctx.connection.sendDiagnostics({
-        uri,
-        diagnostics: diags.filter(isEnabled).map(d => toLspDiagnostic(d)),
-      });
-    };
+    const publishedProblems = new Set<string>();
 
     const publishAll = () => {
       for (const uri of ctx.workspace.documents.getUris()) {
-        if (ctx.workspace.isMacroSource(uri)) continue;
-        publishFor(uri);
+        if (ctx.workspace.isMacroSource(uri) && !publishedProblems.has(uri)) continue;
+        const diagnostics = computeDiagnostics(uri, ctx.workspace).filter(isEnabled).map(toLspDiagnostic);
+        if (diagnostics.length) publishedProblems.add(uri);
+        else publishedProblems.delete(uri);
+        ctx.connection.sendDiagnostics({ uri, diagnostics });
       }
     };
 
@@ -1387,6 +1383,7 @@ export const diagnosticsPlugin: SpindlePlugin = {
     // A document that left the store won't be republished — clear its
     // diagnostics so the editor drops stale problems.
     ctx.workspace.on('documentClosed', (uri: string) => {
+      publishedProblems.delete(uri);
       ctx.connection.sendDiagnostics({ uri, diagnostics: [] });
     });
   },

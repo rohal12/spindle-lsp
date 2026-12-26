@@ -48,9 +48,9 @@ const SOURCE_WATCH_PATTERNS = [
 ];
 const SPINDLE_MANIFEST = 'node_modules/@rohal12/spindle/package.json';
 const RENAME_REQUESTS = new Set(['onPrepareRename', 'onRenameRequest']);
+const FORMAT_REQUESTS = new Set(['onDocumentFormatting', 'onDocumentRangeFormatting']);
 const EDIT_REQUESTS = new Set([
-  ...RENAME_REQUESTS, 'onCodeAction', 'onExecuteCommand',
-  'onDocumentFormatting', 'onDocumentRangeFormatting',
+  ...RENAME_REQUESTS, ...FORMAT_REQUESTS, 'onCodeAction', 'onExecuteCommand',
 ]);
 
 /**
@@ -136,6 +136,7 @@ export function startServer(args: string[]): void {
   let compilerInputs = new Set<string>();
   let compilerFormatDirs = new Set<string>();
   let startupWarning: string | undefined;
+  let startupConfigError: string | undefined;
   let startupSchemaErrors: string[] = [];
   let scanRevision = 0;
   let rescanPending = false;
@@ -166,6 +167,7 @@ export function startServer(args: string[]): void {
     try {
       if (realWorkspaceRoot) projectConfig = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
     } catch (error) {
+      startupConfigError = `Could not load macro config: ${(error as Error).message}`;
       console.error('[spindle-lsp] config load failed:', error);
     }
 
@@ -178,7 +180,10 @@ export function startServer(args: string[]): void {
     // Create workspace model
     workspace = new WorkspaceModel({
       workspaceRoot: realWorkspaceRoot,
-      diskUri: uri => documentIdentities.get(uri) ?? uri,
+      diskUri: uri => {
+        const identity = documentIdentities.get(uri);
+        return identity && editorUris.get(identity) === uri ? identity : uri;
+      },
     });
     console.error('[spindle-lsp] workspaceRoot:', workspaceRoot ?? 'undefined');
     const target: SpindleTarget = workspace.target;
@@ -217,7 +222,7 @@ export function startServer(args: string[]): void {
       await model.refreshMediaDestinations();
       return canRunRequest(method);
     }, resolveRequestUri, (method, requestedUri) => {
-      if (method !== 'onDocumentFormatting' && method !== 'onDocumentRangeFormatting') return;
+      if (!FORMAT_REQUESTS.has(method)) return;
       const editor = openDocumentUri(requestedUri);
       const requestedIsCurrent = captureEditor(requestedUri);
       const aliasIsCurrent = editor && editor !== requestedUri ? captureEditor(editor) : undefined;
@@ -374,6 +379,7 @@ export function startServer(args: string[]): void {
   }
 
   connection.onInitialized(() => {
+    if (startupConfigError) showError(startupConfigError);
     showSchemaErrors(startupSchemaErrors);
     if (startupWarning) {
       void connection.sendNotification(ShowMessageNotification.type, {
@@ -407,7 +413,7 @@ export function startServer(args: string[]): void {
     const identity = documentIdentities.get(uri) ?? sourceIdentity(uri);
     let editor: string | undefined;
     for (const [candidate, target] of documentIdentities) {
-      if (target === identity) editor = candidate;
+      if (target === identity && sourceIdentity(candidate) === target) editor = candidate;
     }
     return editor === undefined ? undefined : documents.get(editor);
   }
@@ -419,7 +425,11 @@ export function startServer(args: string[]): void {
 
   function resolveRequestUri(uri: string, method: string, position?: Position): string | undefined {
     const editor = openDocumentUri(uri);
-    if (!editor || editor === uri) return uri;
+    if (editor === uri) return uri;
+    const identity = documentIdentities.get(uri);
+    if (identity && identity !== sourceIdentity(uri)) return undefined;
+    if (!editor) return uri;
+    if (FORMAT_REQUESTS.has(method) && workspace.isLegacyFormatSource(uri)) return uri;
     const active = documents.get(editor)!;
     const requested = documents.get(uri);
     if (requested) return requested.getText() === active.getText() ? editor : undefined;
@@ -488,7 +498,9 @@ export function startServer(args: string[]): void {
       && belongsToModel(fsPath);
   }
 
-  function isModelDocument(doc: TextDocument): boolean {
+  function isModelDocument(doc: TextDocument, identity: string): boolean {
+    // A retargeted alias still has the old target's text until the client reopens it.
+    if (sourceIdentity(doc.uri) !== identity) return false;
     const path = uriToFsPath(doc.uri);
     if (!belongsToModel(path)) return false;
     if (!isAbsolute(path)) return isTweeLanguage(doc.languageId);
@@ -496,7 +508,7 @@ export function startServer(args: string[]): void {
   }
 
   function syncEditorDocument(doc: TextDocument, identity: string): void {
-    if (scanError || !isModelDocument(doc)) return;
+    if (scanError || !isModelDocument(doc, identity)) return;
     const previous = editorUris.get(identity) ?? identity;
     if (previous !== doc.uri && workspace.documents.has(previous)) workspace.documents.close(previous);
     editorUris.set(identity, doc.uri);
@@ -543,7 +555,7 @@ export function startServer(args: string[]): void {
     if (!identity || editorUris.get(identity) !== textDocument.uri) return;
 
     const otherEditor = [...documents.values()].find(doc =>
-      documentIdentities.get(doc.uri) === identity && isModelDocument(doc),
+      documentIdentities.get(doc.uri) === identity && isModelDocument(doc, identity),
     );
     if (otherEditor) {
       syncEditorDocument(otherEditor, identity);
@@ -608,6 +620,7 @@ export function startServer(args: string[]): void {
       console.error('[spindle-lsp] reloaded config macros:', Object.keys(projectConfig.macros).length);
     } catch (err) {
       // Keep the previous config (e.g. file saved mid-edit with a syntax error)
+      showError(`Could not reload macro config: ${(err as Error).message}`);
       console.error('[spindle-lsp] config reload failed:', err);
       return false;
     }
@@ -644,9 +657,10 @@ export function startServer(args: string[]): void {
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
         const identity = documentIdentities.get(uri);
-        const editor = documents.get(uri);
-        if (editor ? isModelDocument(editor) : canDiscoverWorkspaceFile(path)) continue;
-        if (identity) editorUris.delete(identity);
+        if (identity && editorUris.get(identity) === uri) {
+          if (isModelDocument(documents.get(uri)!, identity)) continue;
+          editorUris.delete(identity);
+        } else if (canDiscoverWorkspaceFile(path)) continue;
         workspace.documents.close(uri);
       }
       for (const uri of unreadableStories.keys()) {

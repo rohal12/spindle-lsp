@@ -81,6 +81,9 @@ export function normalizeMacroEntries(raw: unknown): SpindleProjectConfig['macro
       if (value[key] !== undefined && !test(value[key])) throw new Error(`Invalid macros.${name}.${key}`);
     };
     for (const key of ['name', 'description']) valid(key, v => typeof v === 'string');
+    if (value.name !== undefined && value.name.toLowerCase() !== name.toLowerCase()) {
+      throw new Error(`macros.${name}.name must match its mapping key (got "${value.name}")`);
+    }
     for (const key of ['container', 'skipArgs']) valid(key, v => typeof v === 'boolean');
     for (const key of ['parameters', 'parents']) valid(key, v => Array.isArray(v) && v.every(item => typeof item === 'string'));
     valid('parameterDocs', v => Array.isArray(v) && v.every(item => isRecord(item) && typeof item.name === 'string' && (item.documentation === undefined || typeof item.documentation === 'string')));
