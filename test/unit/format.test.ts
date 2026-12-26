@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { formatDocument, formatRange } from '../../src/plugins/format.js';
-import { parsePassageHeader } from '../../src/core/parsing/passage-parser.js';
+import { parseCompilerTwee, parsePassageHeader } from '../../src/core/parsing/passage-parser.js';
 
 it.each(['\n', '\r\n'])('formats selected passage separators and trailing blank lines (#453)', async eol => {
   const lines = ['::  Start', 'Text ', '   ', ':: Next', 'More ', ' \t '];
@@ -21,6 +21,25 @@ it('preserves the UTF-8 BOM when trimming a selected blank first line', async ()
     start: { line: 0, character: 0 }, end: { line: 0, character: 4 },
   });
   expect(result).toBe('\uFEFF\r\n:: Start\r\nText\r\n');
+});
+
+it.each([
+  ['Start', 'Text'],
+  ['Draft [Twine.private]', 'Text'],
+  ['Code [script]', 'const x = 1;'],
+])('preserves a standalone U+FEFF in %s (#583)', async (header, content) => {
+  const source = `:: ${header}\n${content}\n\uFEFF\n \u0085 \n:: Next\nMore\n`;
+  const expected = parseCompilerTwee(source).passages[0].text;
+  expect(expected).toBe(`${content}\n\uFEFF`);
+  const formatted = await formatDocument(source);
+  expect(parseCompilerTwee(formatted).passages[0].text).toBe(expected);
+  expect(formatted).toContain('\uFEFF\n\n:: Next');
+
+  const selected = await formatRange(source, {
+    start: { line: 2, character: 0 }, end: { line: 4, character: 0 },
+  });
+  expect(selected).toBe(source.replace(' \u0085 ', ''));
+  expect(parseCompilerTwee(selected).passages[0].text).toBe(expected);
 });
 
 it('formats either end of a line independently within the selection (#443)', async () => {

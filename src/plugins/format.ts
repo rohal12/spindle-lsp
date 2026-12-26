@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { TextEdit } from 'vscode-languageserver';
 import type { Range } from '../core/types.js';
-import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
+import { requestedDocumentUri, type SpindlePlugin, type PluginContext } from '../core/plugin/plugin-api.js';
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
@@ -186,7 +186,9 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
       isDedentingSubMacro,
       maxLineLength: options?.maxLineLength,
     });
-    const safeBody = body !== passage.body && createsPassageBoundary(passage.body, body) ? passage.body : body;
+    // Formatters for embedded languages can trim FEFF as whitespace. Twee keeps it as content.
+    const lostFeff = passage.body.includes('\uFEFF') && body.split('\uFEFF').length < passage.body.split('\uFEFF').length;
+    const safeBody = lostFeff || (body !== passage.body && createsPassageBoundary(passage.body, body)) ? passage.body : body;
     resultLines.push(safeBody.replace(/\n$/, ''));
   }
 
@@ -333,18 +335,21 @@ export const formatPlugin: SpindlePlugin = {
       isDedentingSubMacro: (name) => DEFAULT_DEDENTING.has(name.toLowerCase()),
     };
 
-    function formatEdits(uri: string, range?: Range): Promise<TextEdit[]> | TextEdit[] | null {
+    function formatEdits({ textDocument: { uri, [requestedDocumentUri]: requestedUri = uri }, range }: {
+      textDocument: { uri: string; [requestedDocumentUri]?: string };
+      range?: Range;
+    }): Promise<TextEdit[]> | TextEdit[] | null {
       const languageId = ctx.documentLanguageId?.(uri);
       if (ctx.workspace.isMacroSource(uri) || ctx.workspace.isCompilerHtmlSource(uri) || ctx.workspace.isLegacyFormatSource(uri)) return [];
       if (!ctx.workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
       const doc = TextDocument.create(uri, 'twee', 0, text);
-      const options = { ...formatOpts, filePath: ctx.workspace.formattingPath(uri), tagAliases: ctx.workspace.tagAliases };
+      const options = { ...formatOpts, filePath: ctx.workspace.formattingPath(requestedUri), tagAliases: ctx.workspace.tagAliases };
       return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
     }
 
-    ctx.connection.onDocumentFormatting(params => formatEdits(params.textDocument.uri));
-    ctx.connection.onDocumentRangeFormatting(params => formatEdits(params.textDocument.uri, params.range));
+    ctx.connection.onDocumentFormatting(formatEdits);
+    ctx.connection.onDocumentRangeFormatting(formatEdits);
   },
 };

@@ -589,10 +589,17 @@ function resolveSymbolAtCursor(
 // Plugin wrapper (LSP integration)
 // ---------------------------------------------------------------------------
 
-function conflictingRenameTargets(edits: ReadonlyMap<string, RenameEdit[]>): ResponseError<void> | undefined {
-  if (edits.size < 2) return;
+function conflictingRenameTargets(
+  edits: ReadonlyMap<string, RenameEdit[]>,
+  isCurrentEditTarget: PluginContext['isCurrentEditTarget'],
+): ResponseError<void> | undefined {
   const byFile = new Map<string, string>();
   for (const uri of edits.keys()) {
+    if (isCurrentEditTarget && !isCurrentEditTarget(uri)) {
+      return new ResponseError(ErrorCodes.InvalidParams,
+        `Cannot rename: the source path for ${uri} changed. Reopen the source before renaming.`);
+    }
+    if (edits.size < 2) continue;
     if (!uri.startsWith('file:')) continue;
     const path = fileURLToPath(uri);
     const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
@@ -635,7 +642,7 @@ export const renamePlugin: SpindlePlugin = {
       try {
         const edits = renameSymbol(uri, symbol, newName, workspace);
         const edit = workspaceEdit(edits, ctx.documentVersion);
-        const finish = () => conflictingRenameTargets(edits) ?? edit;
+        const finish = () => conflictingRenameTargets(edits, ctx.isCurrentEditTarget) ?? edit;
         if (symbol.kind === 'passage' && edits.size && workspace.compilerMedia.length) {
           const generation = workspace.markup.generation;
           const updated = new Map([...edits].map(([uri, changes]) => {

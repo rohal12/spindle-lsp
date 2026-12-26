@@ -25,6 +25,7 @@
     "happy-dom": "^21.0.4",
     "koffi": "3.5.1",
     "minimatch": "^11.0.16",
+    "picomatch": "^4.0.7",
     "vscode-languageserver": "^11.0.2",
     "vscode-languageserver-textdocument": "^1.0.16",
     "yaml": "^2.9.1"
@@ -34,6 +35,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/picomatch": "^4.0.3",
     "esbuild": "^0.28.2",
     "fallow": "3.58.0",
     "jscpd": "5.4.3",

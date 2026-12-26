@@ -37,6 +37,19 @@ describe('getDefinition', () => {
     expect(result!.range.start.line).toBe(3);
   });
 
+  it.each(['', ':: Hall\nEarlier text\n'])('distinguishes authored and runtime definitions (#584)', earlier => {
+    const uri = 'file:///test.tw';
+    const ws = createWorkspace({
+      name: 'test.tw',
+      content: `:: Start\n[[Hall]]\n{goto "Hall"}\n${earlier}:: Hall [Twine.private]\nPrivate text\n`,
+    });
+    for (const position of [{ line: 1, character: 3 }, { line: 2, character: 8 }]) {
+      expect(getDefinition(uri, position, ws, 'runtime')).toBeNull();
+      expect(getDefinition(uri, position, ws)).toMatchObject({ uri, range: { start: { line: earlier ? 5 : 3 } } });
+    }
+    ws.dispose();
+  });
+
   it('jumps to widget definition from invocation', () => {
     const ws = createWorkspace(
       {
