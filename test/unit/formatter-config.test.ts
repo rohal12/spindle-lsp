@@ -141,7 +141,15 @@ describe('formatter host trust (#128)', () => {
     ['*.tw', './story.tw', 'stories/story.tw', false],
     ['*.tw', './stories/story.tw', 'stories/story.tw', true],
     ['./stories/*.tw', './stories/story.tw', 'stories/story.tw', false],
-  ] as const)('matches relative override %s with exclusion %s for %s (#577)', async (files, excludeFiles, path, matches) => {
+    ['!(draft).tw', undefined, 'draft.tw', false],
+    ['!(draft).tw', undefined, 'stories/final.tw', true],
+    ['*.tw', '!(draft).tw', 'draft.tw', true],
+    ['*.tw', '!(draft).tw', 'final.tw', false],
+    ['#chapter.tw', undefined, '#chapter.tw', true],
+    ['*.tw', '#chapter.tw', 'stories/#chapter.tw', false],
+    ['foo[!x].tw', undefined, 'foox.tw', true],
+    ['foo[!x].tw', undefined, 'fooz.tw', false],
+  ] as const)('matches override %s with exclusion %s for %s like Prettier (#577, #582)', async (files, excludeFiles, path, matches) => {
     writeFileSync(join(directory, '.prettierrc.json'), JSON.stringify({
       overrides: [{ files, excludeFiles, options: { singleQuote: true } }],
     }));

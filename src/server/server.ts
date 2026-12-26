@@ -221,8 +221,8 @@ export function startServer(args: string[]): void {
       if (!canRunRequest(method)) return false;
       await model.refreshMediaDestinations();
       return canRunRequest(method);
-    }, resolveRequestUri, (method, requestedUri) => {
-      if (!FORMAT_REQUESTS.has(method)) return;
+    }, resolveRequestUri, (method, requestedUri, position) => {
+      if (!FORMAT_REQUESTS.has(method) && !RENAME_REQUESTS.has(method)) return;
       const editor = openDocumentUri(requestedUri);
       const requestedIsCurrent = captureEditor(requestedUri);
       const aliasIsCurrent = editor && editor !== requestedUri ? captureEditor(editor) : undefined;
@@ -233,7 +233,7 @@ export function startServer(args: string[]): void {
           const text = model.documents.getText(uri);
           const editorIsCurrent = captureEditor(uri);
           return () => scanRevision === revision && canRunRequest(method)
-            && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method) === uri
+            && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method, position) === uri
             && editorIsCurrent();
         },
       };
@@ -251,6 +251,7 @@ export function startServer(args: string[]): void {
           ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
         openDocument,
         documentLanguageId: uri => documents.get(uri)?.languageId,
+        isCurrentEditTarget: uri => sourceIdentity(uri) === (documentIdentities.get(uri) ?? canonicalSourceUri(uri)),
         ...(workspaceEdit?.documentChanges
           ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
       });
@@ -424,11 +425,11 @@ export function startServer(args: string[]): void {
   }
 
   function resolveRequestUri(uri: string, method: string, position?: Position): string | undefined {
-    const editor = openDocumentUri(uri);
-    if (editor === uri) return uri;
     const identity = documentIdentities.get(uri);
     if (identity && identity !== sourceIdentity(uri)) return undefined;
-    if (!editor) return uri;
+    const editor = openDocumentUri(uri);
+    if (!editor || editor === uri) return uri;
+    if (sourceIdentity(editor) !== documentIdentities.get(editor)) return undefined;
     if (FORMAT_REQUESTS.has(method) && workspace.isLegacyFormatSource(uri)) return uri;
     const active = documents.get(editor)!;
     const requested = documents.get(uri);

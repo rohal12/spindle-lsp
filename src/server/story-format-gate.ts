@@ -1,4 +1,5 @@
 import type { Connection, Position } from 'vscode-languageserver';
+import { requestedDocumentUri } from '../core/plugin/plugin-api.js';
 
 /**
  * Request registrations a plugin may make through the gated connection.
@@ -53,7 +54,7 @@ const GATED_LANGUAGE_FEATURES: Record<string, readonly string[]> = {
 
 type Handler = (...args: unknown[]) => unknown;
 type RequestUri = (uri: string, method: string, position?: Position) => string | undefined;
-type CaptureRequest = (method: string, requestedUri: string) => {
+type CaptureRequest = (method: string, requestedUri: string, position?: Position) => {
   isCurrent(): boolean;
   captureDispatch(uri: string): () => boolean;
 } | undefined;
@@ -83,7 +84,7 @@ function gateRegistrations<T extends object>(
           Reflect.apply(value as Handler, obj, [
             (...args: unknown[]) => {
               const params = args[0] as { textDocument?: { uri: string }; position?: Position } | undefined;
-              const snapshot = params?.textDocument && captureRequest?.(prop, params.textDocument.uri);
+              const snapshot = params?.textDocument && captureRequest?.(prop, params.textDocument.uri, params.position);
               const allowed = enabled(prop);
               const answer = (yes: boolean) => {
                 if (!yes || (snapshot && !snapshot.isCurrent())) return null;
@@ -92,7 +93,7 @@ function gateRegistrations<T extends object>(
                   const uri = requestUri(requestedUri, prop, params.position);
                   if (uri === undefined) return null;
                   if (uri !== requestedUri) args[0] = {
-                    ...params, textDocument: { ...params.textDocument, uri },
+                    ...params, textDocument: { ...params.textDocument, uri, [requestedDocumentUri]: requestedUri },
                   };
                   if (snapshot) {
                     const dispatchIsCurrent = snapshot.captureDispatch(uri);

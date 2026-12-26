@@ -2,7 +2,7 @@ import type { PrettierLike } from '@rohal12/spindle/tooling';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { minimatch } from 'minimatch';
+import picomatch from 'picomatch';
 import { parse as parseYaml } from 'yaml';
 import { stripBom } from '../../core/workspace/document-store.js';
 
@@ -53,7 +53,7 @@ async function loadDataConfig(p: Prettier, target: string): Promise<object | nul
   if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
   const { overrides, ...base } = config;
   let options = base;
-  const file = relative(dirname(configFile), resolve(target)).replaceAll('\\', '/');
+  const file = relative(dirname(configFile), resolve(target));
   for (const override of Array.isArray(overrides) ? overrides : []) {
     if (matchesPatterns(file, override.files, override.excludeFiles)) {
       options = { ...options, ...override.options };
@@ -65,21 +65,16 @@ async function loadDataConfig(p: Prettier, target: string): Promise<object | nul
 }
 
 function matchesPatterns(file: string, patterns: unknown, excludedPatterns: unknown): boolean {
-  const excluded = Array.isArray(excludedPatterns) ? excludedPatterns : [excludedPatterns];
+  const excluded = (Array.isArray(excludedPatterns) ? excludedPatterns : [excludedPatterns])
+    .filter((pattern): pattern is string => typeof pattern === 'string');
   return (Array.isArray(patterns) ? patterns : [patterns]).some(pattern => {
     if (typeof pattern !== 'string') return false;
-    // Prettier applies exclusions with the matching file pattern's basename mode.
     const matchBase = !pattern.includes('/');
-    return matchesPattern(file, pattern, matchBase)
-      && !excluded.some(exclude => typeof exclude === 'string' && matchesPattern(file, exclude, matchBase));
-  });
-}
-
-function matchesPattern(file: string, pattern: string, matchBase: boolean): boolean {
-  if (!pattern.startsWith('./')) return minimatch(file, pattern, { matchBase, dot: true });
-  const glob = pattern.replace(/^(?:\.\/)+/, '');
-  // In basename mode Prettier tests the filename even against exclusions containing slashes.
-  return minimatch(matchBase ? basename(file) : file, glob, {
-    dot: true, nonegate: glob.startsWith('!('), nocomment: true,
+    return picomatch.isMatch(file, pattern, { basename: matchBase, dot: true })
+      && !excluded.some(exclude => picomatch.isMatch(file, exclude, {
+        // An unprefixed directory exclusion is relative to the config directory.
+        basename: matchBase && (!exclude.includes('/') || exclude.startsWith('./')),
+        dot: true,
+      }));
   });
 }

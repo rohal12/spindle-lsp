@@ -27,7 +27,11 @@ export function splitPassages(text: string): Passage[] {
   function pushPassage(endLine: number) {
     if (currentHeader || bodyLines.length > 0) {
       // Strip trailing blank lines that serve as separators between passages
-      while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') {
+      while (bodyLines.length > 0) {
+        // Only the BOM at the start of the file is outside the passage text.
+        const last = bodyLines.at(-1)!;
+        const line = !currentHeader && bodyLines.length === 1 ? last.replace(/^\uFEFF+/, '') : last;
+        if (!/^\p{White_Space}*$/u.test(line)) break;
         bodyLines.pop();
       }
       passages.push({

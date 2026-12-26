@@ -1647,6 +1647,34 @@ describe('Integration: LSP server over stdio', () => {
     expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), edits)).toContain("const x = 'hello'\n");
   });
 
+  it.each([['story.tw', 'alias.tw'], ['alias.tw', 'story.tw']])(
+    'uses the requested formatting path when %s is inactive and %s is active (#581)',
+    async (inactive, active) => {
+      const story = ':: JS [script]\nconst x="hello";\n:: Start\n';
+      const dir = makeTempWorkspace({
+        'story.tw': story,
+        '.prettierrc.json': JSON.stringify({ overrides: [
+          { files: 'story.tw', options: { singleQuote: false, semi: true } },
+          { files: 'alias.tw', options: { singleQuote: true, semi: false } },
+        ] }),
+      });
+      symlinkSync('story.tw', join(dir, 'alias.tw'));
+      const session = await startLsp(dir);
+      for (const name of [inactive, active]) await didOpen(session, uriFor(dir, name), story);
+      for (const [name, expected] of [['story.tw', 'const x = "hello";\n'], ['alias.tw', "const x = 'hello'\n"]]) {
+        const uri = uriFor(dir, name);
+        const document = TextDocument.create(uri, 'twee', 1, story);
+        const request = { textDocument: { uri }, options: { tabSize: 2, insertSpaces: true } };
+        const edits = await session.conn.sendRequest<TextEdit[]>('textDocument/formatting', request);
+        expect(TextDocument.applyEdits(document, edits)).toContain(expected);
+        const rangeEdits = await session.conn.sendRequest<TextEdit[]>('textDocument/rangeFormatting', {
+          ...request, range: { start: { line: 1, character: 0 }, end: { line: 2, character: 0 } },
+        });
+        expect(TextDocument.applyEdits(document, rangeEdits)).toContain(expected);
+      }
+    },
+  );
+
   it('watches compiler-selected story folders outside the editor project', async () => {
     const parent = makeTempWorkspace();
     const dir = join(parent, 'project');
@@ -2364,6 +2392,48 @@ describe('Integration: LSP server over stdio', () => {
     writeFileSync(alias, story);
     await watchedFileChanged(session, pathToFileURL(alias).href, 2);
     expect(Object.keys((await rename()).changes!).sort()).toEqual([uriFor(dir, 'alias.tw'), chapter, uriFor(dir, 'story.tw')]);
+  });
+
+  it('rejects rename from or through a retargeted editor alias before a watcher update (#580)', async () => {
+    const story = ':: Start\n[[Hall]]\n:: Hall\n';
+    const dir = makeTempWorkspace({ 'story.tw': story, 'chapter.tw': ':: Chapter\n[[Hall]]\n', 'other.tw': ':: Other\n' });
+    const path = join(dir, 'alias.tw');
+    symlinkSync('story.tw', path);
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges: true } } });
+    const physical = uriFor(dir, 'story.tw');
+    const alias = uriFor(dir, 'alias.tw');
+    const chapter = uriFor(dir, 'chapter.tw');
+    await didOpen(session, physical, story);
+    await didOpen(session, alias, story);
+    const request = (uri: string) => ({ textDocument: { uri }, position: { line: 1, character: 4 } });
+    const rename = (uri: string) => session.conn.sendRequest<WorkspaceEdit | null>('textDocument/rename', {
+      ...request(uri), newName: 'Long Hallway',
+    });
+    expect((await rename(physical))?.documentChanges).toContainEqual(expect.objectContaining({
+      textDocument: { uri: alias, version: 1 },
+    }));
+
+    unlinkSync(path);
+    symlinkSync('other.tw', path);
+    for (const uri of [alias, physical]) {
+      expect(await session.conn.sendRequest('textDocument/prepareRename', request(uri))).toBeNull();
+      expect(await rename(uri)).toBeNull();
+    }
+    await expect(rename(chapter)).rejects.toThrow(/source path.*changed/);
+  });
+
+  it('keeps a compiler-omitted replacement available only as a source symbol (#584)', async () => {
+    const story = ':: Start\n[[Hall]]\n:: Hall\nEarlier text\n:: Hall [Twine.private]\nPrivate text\n';
+    const dir = makeTempWorkspace({ 'story.tw': story });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    expect(await session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri }, position: { line: 1, character: 4 },
+    })).toBeNull();
+    const symbols = await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: 'Hall' });
+    expect(symbols).toContainEqual(expect.objectContaining({
+      name: 'Hall', location: expect.objectContaining({ uri, range: expect.objectContaining({ start: { line: 4, character: 0 } }) }),
+    }));
   });
 
   it('clears and restores diagnostics when an open source changes compiler role (#572)', async () => {

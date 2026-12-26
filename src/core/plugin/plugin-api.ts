@@ -1,6 +1,9 @@
 import type { ServerCapabilities, Connection } from 'vscode-languageserver';
 import type { WorkspaceModel } from '../workspace/workspace-model.js';
 
+/** Original editor URI when the request was routed to an equivalent buffer. */
+export const requestedDocumentUri = Symbol('requestedDocumentUri');
+
 /**
  * Interface that every Spindle feature plugin must implement.
  *
@@ -40,6 +43,8 @@ export interface PluginContext {
   openDocument?(uri: string): { uri: string; getText(): string } | undefined;
   /** The language reported by the editor for an open buffer. */
   documentLanguageId?(uri: string): string | undefined;
+  /** Whether the path still resolves to the source represented in the index. */
+  isCurrentEditTarget?(uri: string): boolean;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */
   documentVersion?(uri: string): number | null;
 }
