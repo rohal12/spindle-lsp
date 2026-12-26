@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
-import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, unlinkSync, symlinkSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, unlinkSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -2295,6 +2295,75 @@ describe('Integration: LSP server over stdio', () => {
     await didClose(session, uri);
     await didOpen(session, uri, ':: New edit\n');
     expect(await names()).toEqual(['New edit', 'Start']);
+  });
+
+  it('rescans a closed compiler alias retargeted to an already selected source (#575)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["start.tw","alias.tw","new.tw"]}',
+      'start.tw': ':: Start\n[[Old]]\n',
+      'old.txt': ':: Old\n',
+      'new.tw': ':: New\n',
+    });
+    const alias = join(dir, 'alias.tw');
+    symlinkSync('old.txt', alias);
+    const session = await startLsp(dir);
+    const names = async () => (await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' }))
+      .map(symbol => symbol.name).sort();
+    const definition = () => session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri: uriFor(dir, 'start.tw') }, position: { line: 1, character: 4 },
+    });
+    expect(await names()).toEqual(['New', 'Old', 'Start']);
+    expect(await definition()).toMatchObject({ uri: uriFor(dir, 'old.txt') });
+
+    unlinkSync(alias);
+    symlinkSync('new.tw', alias);
+    await watchedFileChanged(session, pathToFileURL(alias).href, 2);
+    await expect.poll(names).toEqual(['New', 'Start']);
+    expect(await definition()).toBeNull();
+  });
+
+  it.each([false, true])('restores the latest remaining alias (oldest tab edited=%s) (#576)', async edited => {
+    const dir = makeTempWorkspace({ 'story.tw': ':: Disk\n' });
+    symlinkSync('story.tw', join(dir, 'first.tw'));
+    symlinkSync('story.tw', join(dir, 'second.tw'));
+    const session = await startLsp(dir);
+    const physical = uriFor(dir, 'story.tw');
+    const first = uriFor(dir, 'first.tw');
+    const second = uriFor(dir, 'second.tw');
+    const expectOwner = async (uri: string, name: string) => {
+      expect(await session.conn.sendRequest('workspace/symbol', { query: '' })).toEqual([
+        expect.objectContaining({ name, location: expect.objectContaining({ uri }) }),
+      ]);
+    };
+    await didOpen(session, physical, ':: Physical\n');
+    await didOpen(session, first, ':: First\n');
+    if (edited) await didChangeFull(session, physical, 2, ':: Edited physical\n');
+    await didOpen(session, second, ':: Second\n');
+    await expectOwner(second, 'Second');
+
+    await didClose(session, second);
+    await expectOwner(edited ? physical : first, edited ? 'Edited physical' : 'First');
+    await didClose(session, edited ? physical : first);
+    await expectOwner(edited ? first : physical, edited ? 'First' : 'Physical');
+  });
+
+  it('rejects rename edits through two hard links to one file (#578)', async () => {
+    const story = ':: Start\n[[Hall]]\n:: Hall\n';
+    const dir = makeTempWorkspace({ 'story.tw': story, 'chapter.tw': ':: Chapter\n[[Hall]]\n' });
+    const alias = join(dir, 'alias.tw');
+    linkSync(join(dir, 'story.tw'), alias);
+    const session = await startLsp(dir);
+    const chapter = uriFor(dir, 'chapter.tw');
+    const rename = () => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri: chapter }, position: { line: 1, character: 4 }, newName: 'Long Hallway',
+    });
+    await expect(rename()).rejects.toThrow(/hard links/);
+
+    // The same text in two independent files needs an edit in each.
+    unlinkSync(alias);
+    writeFileSync(alias, story);
+    await watchedFileChanged(session, pathToFileURL(alias).href, 2);
+    expect(Object.keys((await rename()).changes!).sort()).toEqual([uriFor(dir, 'alias.tw'), chapter, uriFor(dir, 'story.tw')]);
   });
 
   it('clears and restores diagnostics when an open source changes compiler role (#572)', async () => {

@@ -70,7 +70,8 @@ function matchesPatterns(file: string, patterns: unknown, excludedPatterns: unkn
     if (typeof pattern !== 'string') return false;
     // Prettier applies exclusions with the matching file pattern's basename mode.
     const options = { matchBase: !pattern.includes('/'), dot: true };
-    return minimatch(file, pattern, options)
-      && !excluded.some(exclude => typeof exclude === 'string' && minimatch(file, exclude, options));
+    // A leading ./ anchors the pattern at the config directory.
+    return minimatch(file, pattern.replace(/^\.\//, ''), options)
+      && !excluded.some(exclude => typeof exclude === 'string' && minimatch(file, exclude.replace(/^\.\//, ''), options));
   });
 }

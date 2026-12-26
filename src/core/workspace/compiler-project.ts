@@ -18,6 +18,7 @@ export interface CompilerProject {
   root: string;
   sources?: CompilerSources;
   sourcePaths?: ReadonlyMap<string, string>;
+  sourceIdentities?: ReadonlyMap<string, string>;
   htmlSources?: ReadonlyMap<string, FileCacheEntry['passages']>;
   generatedHtmlCode?: ReadonlyMap<Passage, string>;
   formatErrors?: ReadonlyMap<string, Error>;
@@ -102,6 +103,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       ? await compileIncremental({ ...options, sources: missingInputs, exclude: undefined }, recovered) : undefined;
     const sources = new Map<string, 'story' | 'script'>();
     const sourcePaths = new Map<string, string>();
+    const sourceIdentities = new Map<string, string>();
     const htmlSources = new Map<string, FileCacheEntry['passages']>();
     const htmlCache = new Map<string, FileCacheEntry>();
     const mediaStoryNames = new Map<string, readonly string[]>();
@@ -113,7 +115,10 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       }
     };
     for (const { path, identity } of files) {
-      sourcePaths.set(identity, resolve(path));
+      const selected = resolve(path);
+      sourcePaths.set(identity, selected);
+      // Retain every selected spelling, including aliases that share a target.
+      sourceIdentities.set(selected, identity);
       if (isTweeFile(path)) sources.set(identity, 'story');
       else if (isCompilerScript(path)) sources.set(identity, 'script');
       const entry = cache.get(path) ?? recovered.get(path);
@@ -157,6 +162,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     }
     project.sources = sources;
     project.sourcePaths = sourcePaths;
+    project.sourceIdentities = sourceIdentities;
     project.htmlSources = htmlSources;
     project.formatErrors = formatErrors;
     project.generatedHtmlCode = await discoverGeneratedHtmlCode(options, htmlCache);

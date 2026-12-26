@@ -554,11 +554,11 @@ export function startServer(args: string[]): void {
     documentIdentities.delete(textDocument.uri);
     if (!identity || editorUris.get(identity) !== textDocument.uri) return;
 
-    const otherEditor = [...documents.values()].find(doc =>
-      documentIdentities.get(doc.uri) === identity && isModelDocument(doc, identity),
+    const otherEditor = [...documentIdentities].reverse().find(([uri, target]) =>
+      target === identity && isModelDocument(documents.get(uri)!, identity),
     );
     if (otherEditor) {
-      syncEditorDocument(otherEditor, identity);
+      syncEditorDocument(documents.get(otherEditor[0])!, identity);
       return;
     }
     editorUris.delete(identity);
@@ -758,10 +758,13 @@ export function startServer(args: string[]): void {
       const trackedIdentity = documentIdentities.get(change.uri) ?? documentIdentities.get(fsPathToUri(fsPath));
       if (trackedIdentity && sourceIdentity(change.uri) !== trackedIdentity) rootsChanged = true;
 
-      if (compilerPaths && (compilerPaths.has(fsPath) || isTweeFile(fsPath) || isCompilerScript(fsPath) || compilerInputs.has(fsPath))) {
+      const selectedIdentity = compilerProject?.sourceIdentities?.get(fsPath);
+      if (compilerPaths && (selectedIdentity !== undefined || compilerPaths.has(fsPath)
+        || isTweeFile(fsPath) || isCompilerScript(fsPath) || compilerInputs.has(fsPath))) {
         const target = realPath(fsPath);
         const selected = target !== undefined && compilerPaths.has(target);
-        if (membershipChange || !selected || (compilerProject?.media?.length && isStorySource(target))) rootsChanged = true;
+        if (membershipChange || !selected || (selectedIdentity !== undefined && selectedIdentity !== target)
+          || (compilerProject?.media?.length && isStorySource(target))) rootsChanged = true;
         if (selected) fsPath = target;
       }
 

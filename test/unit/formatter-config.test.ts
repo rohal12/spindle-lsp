@@ -131,6 +131,18 @@ describe('formatter host trust (#128)', () => {
     const output = await formatDocument(source, { filePath: join(directory, 'stories', 'scene.tw') });
     expect(output).toContain(matches ? "const x = 'hello';" : 'const x = "hello";');
   });
+
+  it.each([
+    ['./*.tw', undefined, 'story.tw', true],
+    ['./*.tw', undefined, 'stories/story.tw', false],
+    ['./stories/*.tw', './stories/story.tw', 'stories/story.tw', false],
+  ] as const)('matches relative override %s with exclusion %s for %s (#577)', async (files, excludeFiles, path, matches) => {
+    writeFileSync(join(directory, '.prettierrc.json'), JSON.stringify({
+      overrides: [{ files, excludeFiles, options: { singleQuote: true } }],
+    }));
+    const output = await formatDocument(source, { filePath: join(directory, path) });
+    expect(output).toContain(matches ? "const x = 'hello';" : 'const x = "hello";');
+  });
 });
 
 describe('formatter EOL convergence (#129)', () => {
