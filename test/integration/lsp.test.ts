@@ -2262,13 +2262,15 @@ describe('Integration: LSP server over stdio', () => {
     await verify(diskUri, 2);
   });
 
-  it('retires an open alias buffer after the compiler selects its new target (#571)', async () => {
+  it.each([false, true])('retires an open alias buffer after a retarget (target already selected=%s) (#571)', async alreadySelected => {
     const old = ':: Old\n';
+    const target = alreadySelected ? 'new.tw' : 'new.txt';
+    const sources = ['start.tw', 'alias.tw', ...(alreadySelected ? [target] : [])];
     const dir = makeTempWorkspace({
-      'twee-ts.config.json': '{"sources":["start.tw","alias.tw"]}',
+      'twee-ts.config.json': JSON.stringify({ sources }),
       'start.tw': ':: Start\n',
       'old.txt': old,
-      'new.txt': ':: New\n',
+      [target]: ':: New\n',
     });
     const alias = join(dir, 'alias.tw');
     const uri = pathToFileURL(alias).href;
@@ -2281,9 +2283,9 @@ describe('Integration: LSP server over stdio', () => {
     }));
 
     unlinkSync(alias);
-    symlinkSync('new.txt', alias);
+    symlinkSync(target, alias);
     await session.conn.sendNotification('workspace/didChangeWatchedFiles', {
-      changes: [{ uri, type: 3 }, { uri, type: 1 }],
+      changes: alreadySelected ? [{ uri, type: 2 }] : [{ uri, type: 3 }, { uri, type: 1 }],
     });
     const names = async () => (await symbols()).map(symbol => symbol.name).sort();
     await expect.poll(names).toEqual(['New', 'Start']);
