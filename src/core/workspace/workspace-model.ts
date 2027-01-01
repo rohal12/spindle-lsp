@@ -290,6 +290,10 @@ export class WorkspaceModel extends EventEmitter {
     return !isTweeFile(disk) && (isMacroSource(disk) || isMacroSource(uri));
   }
 
+  private includesScript(uri: string): boolean {
+    return !this.compilerSources || this.compilerSources.get(this.diskUri(uri)) === 'script';
+  }
+
   isCompilerStorySource(uri: string): boolean {
     return this.compilerSources?.get(this.diskUri(uri)) === 'story';
   }
@@ -465,14 +469,12 @@ export class WorkspaceModel extends EventEmitter {
     if (this.storySources) return this.storySources;
     const uris = new Set([...this.documents.getUris().filter(uri => !this.isDraft(uri)), ...this.importedSources.keys()]);
     const inputs = [...uris].sort(this.compareSources).map(uri => {
-      const script = this.isMacroSource(uri)
-        && (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script');
       const imported = this.importedSources.get(uri);
       return {
         authored: this.passages.getPassagesInDocument(uri)
           .filter(passage => passage.name !== 'StoryData'
             || (this.includesStoryData(uri) && this.passages.getStoryDataText(passage) !== undefined)),
-        scriptUri: script ? uri : undefined,
+        scriptUri: this.isMacroSource(uri) && this.includesScript(uri) ? uri : undefined,
         imported: imported && { uri, passages: imported },
       };
     });
@@ -685,7 +687,9 @@ export class WorkspaceModel extends EventEmitter {
       this.widgets.recordInvocations(doc.uri, passages);
     }
     for (const uri of this.documents.getUris()) {
-      if (!this.isDraft(uri) && this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] }, true);
+      if (!this.isMacroSource(uri)) continue;
+      if (this.isDraft(uri) || !this.includesScript(uri)) this.variables.removeDocument(uri);
+      else this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] }, true);
     }
     const storyMarkup = this.getEffectiveStoryMarkup(effectPassages);
     this.widgets.recordImportedInvocations(storyMarkup.filter(passage => !passage.doc.uri));

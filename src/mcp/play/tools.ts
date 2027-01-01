@@ -121,8 +121,15 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
     args =>
       guarded(() => sessions.run(args.session, async session => {
         if (args.set) await session.set(args.set);
-        const vars = toJsonSafe(await session.get(args.get));
-        return result(JSON.stringify(vars, null, 2), vars);
+        try {
+          const vars = toJsonSafe(await session.get(args.get));
+          return result(JSON.stringify(vars, null, 2), vars);
+        } catch (error) {
+          if (!args.set || Object.keys(args.set).length === 0) throw error;
+          return result('Variable writes completed. The readback could not be returned.', {
+            variablesSet: true, readbackOmitted: true,
+          });
+        }
       })),
   );
 
