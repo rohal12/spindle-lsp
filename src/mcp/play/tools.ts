@@ -125,7 +125,7 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
           const vars = toJsonSafe(await session.get(args.get));
           return result(JSON.stringify(vars, null, 2), vars);
         } catch (error) {
-          if (!args.set) throw error;
+          if (!args.set || Object.keys(args.set).length === 0) throw error;
           return result('Variable writes completed. The readback could not be returned.', {
             variablesSet: true, readbackOmitted: true,
           });

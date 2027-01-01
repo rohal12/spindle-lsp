@@ -77,9 +77,11 @@ describe('spindle_play_* tools over MCP', () => {
     expect(written.structuredContent).toEqual({ variablesSet: true, readbackOmitted: true });
     expect(written.content[0].text).toContain('Variable writes completed.');
     expect((await call('spindle_play_vars', { session: id, get: ['hp'] })).structuredContent).toEqual({ hp: 42 });
-    const read = await call('spindle_play_vars', { session: id, get: ['name'] });
-    expect(read.isError).toBe(true);
-    expect(read.content[0].text).toContain('exceeds JSON conversion limits');
+    for (const readArgs of [{}, { set: {} }]) {
+      const read = await call('spindle_play_vars', { session: id, get: ['name'], ...readArgs });
+      expect(read.isError).toBe(true);
+      expect(read.content[0].text).toContain('exceeds JSON conversion limits');
+    }
   });
 
   it('refuses host-file access by default, even if a tool caller claims trust (#122)', async () => {
