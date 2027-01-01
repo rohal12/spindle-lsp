@@ -122,6 +122,18 @@ export interface FormatResult {
   skipped?: string;
   /** The project's Spindle is older than the oldest supported release. */
   warning?: string;
+  /** The file and error that stopped a batch after earlier writes. */
+  failure?: { file: string; message: string };
+}
+
+class FormattingFileError extends Error {
+  readonly failure: NonNullable<FormatResult['failure']>;
+
+  constructor(filePath: string, selectedPath: string, cwd: string, cause: unknown) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    super(`${filePath}: ${message}`, { cause });
+    this.failure = { file: relativeTo(cwd, selectedPath), message };
+  }
 }
 
 /**
@@ -129,20 +141,22 @@ export interface FormatResult {
  * unless they belong to a story in another format.
  */
 export async function formatFiles(pattern: string | undefined, cwd: string = process.cwd()): Promise<FormatResult> {
-  let formatted = 0;
-  let unchanged = 0;
-  const changedFiles: string[] = [];
-  const notes = await visitFormattedFiles(pattern, cwd, (filePath, text, result, selectedPath) => {
-    if (result !== text) {
-      writeFormattedFile(filePath, text, result);
-      formatted++;
-      changedFiles.push(relativeTo(cwd, selectedPath));
-    } else {
-      unchanged++;
-    }
-  });
-
-  return { formatted, unchanged, files: changedFiles, ...notes };
+  const output: FormatResult = { formatted: 0, unchanged: 0, files: [] };
+  try {
+    const notes = await visitFormattedFiles(pattern, cwd, (filePath, text, result, selectedPath) => {
+      if (result !== text) {
+        writeFormattedFile(filePath, text, result);
+        output.formatted++;
+        output.files.push(relativeTo(cwd, selectedPath));
+      } else {
+        output.unchanged++;
+      }
+    });
+    return { ...output, ...notes };
+  } catch (error) {
+    if (output.formatted === 0 || !(error instanceof FormattingFileError)) throw error;
+    return { ...output, failure: error.failure };
+  }
 }
 
 /** Result of the `spindle_format_check` tool. */
@@ -192,7 +206,7 @@ async function visitFormattedFiles(
       const prettierPath = formattingSourcePath(filePath, selectedPath, project.compilerProject);
       visit(filePath, text, await formatDocument(text, { filePath: prettierPath, isBlock, tagAliases }), selectedPath);
     } catch (error) {
-      throw new Error(`${filePath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw new FormattingFileError(filePath, selectedPath, cwd, error);
     }
   }
 
@@ -232,40 +246,27 @@ export async function startMcpServer(version: string): Promise<void> {
   );
 
   // -------------------------------------------------------------------------
-  // spindle_format
+  // spindle_format and spindle_format_check
   // -------------------------------------------------------------------------
 
-  server.tool(
-    'spindle_format',
-    'Format .tw/.twee files in place.',
-    {
-      path: z.string().optional().describe('Path or glob to format. Defaults to project story sources.'),
-    },
-    async (args) => {
-      const output = await formatFiles(args.path);
-      return {
-        content: [{ type: 'text' as const, text: JSON.stringify(output, null, 2) }],
-      };
-    },
-  );
-
-  // -------------------------------------------------------------------------
-  // spindle_format_check
-  // -------------------------------------------------------------------------
-
-  server.tool(
-    'spindle_format_check',
-    'Check formatting without modifying files. Returns list of files that need formatting.',
-    {
-      path: z.string().optional().describe('Path or glob to check. Defaults to project story sources.'),
-    },
-    async (args) => {
-      const output = await checkFormatting(args.path);
-      return {
-        content: [{ type: 'text' as const, text: JSON.stringify(output, null, 2) }],
-      };
-    },
-  );
+  const formattingTools = [
+    ['spindle_format', 'Format .tw/.twee files in place.', formatFiles],
+    ['spindle_format_check', 'Check formatting without modifying files. Returns list of files that need formatting.', checkFormatting],
+  ] as const;
+  for (const [name, description, run] of formattingTools) {
+    server.tool(
+      name,
+      description,
+      { path: z.string().optional().describe('Path or glob. Defaults to project story sources.') },
+      async args => {
+        const output = await run(args.path);
+        return {
+          ...('failure' in output && output.failure && { isError: true }),
+          content: [{ type: 'text' as const, text: JSON.stringify(output, null, 2) }],
+        };
+      },
+    );
+  }
 
   // -------------------------------------------------------------------------
   // spindle_play_*

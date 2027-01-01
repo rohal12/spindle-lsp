@@ -68,6 +68,20 @@ describe('spindle_play_* tools over MCP', () => {
     expect((await call('spindle_play_vars', { session: id, get: ['hp'] })).structuredContent).toEqual({ hp: 22 });
   });
 
+  it('acknowledges completed variable writes when readback is too large (#761)', async () => {
+    const { call } = await connect();
+    const { id } = await start(call, fixture);
+    const set = { hp: 42, name: 'x'.repeat(1_000_001) };
+    const written = await call('spindle_play_vars', { session: id, set });
+    expect(written.isError).toBeFalsy();
+    expect(written.structuredContent).toEqual({ variablesSet: true, readbackOmitted: true });
+    expect(written.content[0].text).toContain('Variable writes completed.');
+    expect((await call('spindle_play_vars', { session: id, get: ['hp'] })).structuredContent).toEqual({ hp: 42 });
+    const read = await call('spindle_play_vars', { session: id, get: ['name'] });
+    expect(read.isError).toBe(true);
+    expect(read.content[0].text).toContain('exceeds JSON conversion limits');
+  });
+
   it('refuses host-file access by default, even if a tool caller claims trust (#122)', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'spindle-play-untrusted-'));
     const sentinel = join(directory, 'sentinel');

@@ -1411,19 +1411,26 @@ it.each([['story.tw', true], ['story.tw2', false]])('checks Twee 2 input %s and 
   expect(readFileSync(join(directory, file), 'utf8')).toBe(source);
 });
 
-it('loads selected standalone JavaScript and ignores excluded JavaScript (#480)', () => {
+it('keeps batch story diagnostics scoped to compiler-selected JavaScript (#480, #759)', async () => {
   mkdirSync(join(directory, 'project'));
-  const selected = 'project/story.tw';
-  writeFileSync(join(directory, selected), ':: Start\n{excludedMacro}\n{externalMacro}\n');
-  writeFileSync(join(directory, 'project', 'exclude.js'), 'Story.defineMacro({name:"excludedMacro"});');
+  const project = join(directory, 'project');
+  writeFileSync(join(project, 'story.tw'), ':: Start\n{excludedMacro}\n{externalMacro}\n');
+  writeFileSync(join(project, 'exclude.js'), 'Story.defineMacro({name:"excludedMacro"});');
   writeFileSync(join(directory, 'shared.JS'), 'Story.defineMacro({name:"externalMacro"});');
-  writeFileSync(join(directory, 'project', 'twee-ts.config.json'), '{"sources":[".","../shared.JS"],"exclude":["exclude.js"]}');
-  const checked = cli('check', '--format=json', selected);
-  expect(checked.stdout).toContain('Unknown macro {excludedMacro}');
-  expect(checked.stdout).not.toContain('Unknown macro {externalMacro}');
-  const explicit = cli('check', '--format=json', selected, 'project/exclude.js');
-  expect(explicit.stdout).toContain('[]');
-  expect(explicit.status, explicit.stderr).toBe(0);
+  writeFileSync(join(project, 'twee-ts.config.json'), '{"sources":["story.tw","../shared.JS"]}');
+  for (const paths of [['.'], ['*'], ['story.tw', 'exclude.js']]) {
+    const checked = cliFrom(project, 'check', '--format=json', ...paths);
+    expect(checked.status, checked.stderr || checked.stdout).toBe(0);
+    expect(checked.stdout).toContain('Unknown macro {excludedMacro}');
+    expect(checked.stdout).not.toContain('Unknown macro {externalMacro}');
+  }
+  await withMcp(async client => {
+    const checked = await client.callTool({ name: 'spindle_check', arguments: { path: 'project/*' } });
+    expect(checked.isError).toBeFalsy();
+    const report = JSON.stringify(checked.content);
+    expect(report).toContain('Unknown macro {excludedMacro}');
+    expect(report).not.toContain('Unknown macro {externalMacro}');
+  });
 });
 
 it('preserves hard-linked files when formatting in place (#483)', async () => {
@@ -1446,7 +1453,28 @@ it('preserves hard-linked files when formatting in place (#483)', async () => {
   expect(statSync(story).ino).toBe(statSync(alias).ino);
 });
 
-it('includes effects from an explicitly selected JavaScript alias (#470)', () => {
+it('reports completed writes when a later MCP format write fails (#760)', async () => {
+  const source = '::  Start\n';
+  writeFileSync(join(directory, 'a.tw'), source);
+  writeFileSync(join(directory, 'b.tw'), source);
+  linkSync(join(directory, 'b.tw'), join(directory, 'alias.tw'));
+  await withMcp(async client => {
+    const response = await client.callTool({ name: 'spindle_format', arguments: { path: '[ab].tw' } });
+    expect(response.isError).toBe(true);
+    expect(response.content).toEqual([{ type: 'text', text: expect.any(String) }]);
+    const content = response.content as [{ text: string }];
+    expect(JSON.parse(content[0].text)).toEqual({
+      formatted: 1,
+      unchanged: 0,
+      files: ['a.tw'],
+      failure: { file: 'b.tw', message: expect.stringContaining('multiple hard links') },
+    });
+  });
+  expect(readFileSync(join(directory, 'a.tw'), 'utf8')).toBe(':: Start\n');
+  expect(readFileSync(join(directory, 'b.tw'), 'utf8')).toBe(source);
+});
+
+it('includes effects from a JavaScript alias only when it belongs to the story (#470, #759)', () => {
   writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n$items = []\n:: Start\n{print $items.summary}\n');
   writeFileSync(join(directory, 'macro.txt'), 'Array.prototype.summary = "Custom summary";\n');
   symlinkSync('macro.txt', join(directory, 'macro.js'));
@@ -1455,6 +1483,8 @@ it('includes effects from an explicitly selected JavaScript alias (#470)', () =>
   const withScript = check('macro.js');
   expect(withScript.status, withScript.stderr).toBe(0);
   expect(withScript.stdout).not.toContain('SP206');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw"]}');
+  expect(check('macro.js').stdout).toContain('SP206');
 });
 
 it.each(['cli', 'mcp'])('keeps the original story after a partial write through %s (#467)', async entrypoint => {
