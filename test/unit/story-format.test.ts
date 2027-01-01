@@ -87,6 +87,19 @@ describe('WorkspaceModel story format', () => {
     expect(model.isSpindleProject()).toBe(false);
   });
 
+  it('keeps the tolerant index while using only compiler-accepted StoryData (#749)', () => {
+    const uri = 'file:///b.tw';
+    const data = storyData('SugarCube');
+    const model = workspace({ 'file:///a.tw': storyData('Spindle'), [uri]: `:: Broken ]\n${data}` });
+    expect(model.passages.getPassagesInDocument(uri).map(passage => passage.name)).toEqual(['StoryData']);
+    expect(model.storyFormat).toBe('Spindle');
+
+    model.documents.update(uri, `${data}:: Broken ]\n${storyData('Harlowe')}`);
+    expect(model.storyFormat).toBe('SugarCube');
+    model.documents.update(uri, data);
+    expect(model.storyFormat).toBe('SugarCube');
+  });
+
   it('matches spindle case-insensitively and trimmed', () => {
     const model = workspace({ 'file:///data.twee': storyData(' SPINDLE ') });
     expect(model.storyFormat).toBe('SPINDLE');

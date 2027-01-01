@@ -226,7 +226,6 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
     }
 
     case 'widget': {
-      if (newName === symbol.name) return new Map();
       if (!/^[A-Za-z][\w-]*$/.test(newName)) {
         throw new RenameError(
           `Cannot rename to ${JSON.stringify(newName)}: a widget name must start with a letter and contain only letters, digits, _ and - to be called as {name}.`,
@@ -261,12 +260,15 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
       }
       for (const ref of invocationRefs) {
         if (ref.implicit) continue;
-        addEdit(ref.uri, ref.range, newName);
+        const doc = workspace.markup.get(ref.uri)!;
+        const start = positionToOffset(ref.range.start, doc.lineStarts);
+        const end = positionToOffset(ref.range.end, doc.lineStarts);
+        if (doc.text.slice(start, end) !== newName) addEdit(ref.uri, ref.range, newName);
       }
 
       // Rename definition (just the name, keeping any quotes)
       const widget = workspace.widgets.getWidget(symbol.name);
-      if (widget && inScope(widget.uri)) {
+      if (widget && widget.name !== newName && inScope(widget.uri)) {
         addEdit(widget.uri, widget.nameRange, newName);
       }
       break;

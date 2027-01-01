@@ -14,8 +14,6 @@ import { isMacroSource, isTweeFile, isTweeLanguage } from './macro-sources.js';
 import {
   UNDECLARED_STORY_FORMAT,
   resolveStoryFormat,
-  storyDataFormats,
-  storyDataFormatVersion,
   readStoryDataFormat,
   readStoryDataFormatVersion,
 } from './story-format.js';
@@ -425,6 +423,10 @@ export class WorkspaceModel extends EventEmitter {
     return this.getEffectiveImportedPassage('StoryData')?.text;
   }
 
+  private effectiveStoryDataText(): string | undefined {
+    return this.getEffectiveImportedStoryData() ?? this.passages.getStoryDataText(this.getEffectiveAuthoredPassage('StoryData'));
+  }
+
   getEffectiveImportedPassage(name: string): ImportedPassage | undefined {
     if (!this.importedSources.size) return undefined;
     const passage = this.effectiveStory().passages.get(name);
@@ -468,7 +470,8 @@ export class WorkspaceModel extends EventEmitter {
       const imported = this.importedSources.get(uri);
       return {
         authored: this.passages.getPassagesInDocument(uri)
-          .filter(passage => passage.name !== 'StoryData' || this.includesStoryData(uri)),
+          .filter(passage => passage.name !== 'StoryData'
+            || (this.includesStoryData(uri) && this.passages.getStoryDataText(passage) !== undefined)),
         scriptUri: script ? uri : undefined,
         imported: imported && { uri, passages: imported },
       };
@@ -500,8 +503,7 @@ export class WorkspaceModel extends EventEmitter {
   isSpindleDocument(uri: string): boolean {
     if (!this.isDraft(uri)) return this.isSpindleProject();
     if (!this.documents.has(uri)) return false;
-    const formats = storyDataFormats(this.passages.getPassagesInDocument(uri), source => this.documents.getText(source));
-    return resolveStoryFormat(formats).isSpindle;
+    return resolveStoryFormat([readStoryDataFormat(this.passages.getDocumentStoryDataText(uri))]).isSpindle;
   }
 
   /** Republish when a disk source changes whether the format can be determined. */
@@ -592,11 +594,7 @@ export class WorkspaceModel extends EventEmitter {
   private resolveProjectFormat(): StoryFormat {
     const override = this.compilerProject?.format;
     if (override) return override.isTwine2 ? resolveStoryFormat([override.name]) : { name: override.name, isSpindle: false };
-    const imported = this.getEffectiveImportedStoryData();
-    const authored = this.getEffectiveAuthoredPassage('StoryData');
-    return resolveStoryFormat(imported !== undefined ? [readStoryDataFormat(imported)] : storyDataFormats(
-      authored ? [authored] : [], uri => this.documents.getText(uri),
-    ));
+    return resolveStoryFormat([readStoryDataFormat(this.effectiveStoryDataText())]);
   }
 
   /**
@@ -665,10 +663,7 @@ export class WorkspaceModel extends EventEmitter {
 
     // The target version only decides whether to warn
     const override = this.compilerProject?.format;
-    const imported = this.getEffectiveImportedStoryData();
-    const authored = this.getEffectiveAuthoredPassage('StoryData');
-    const version = override ? override.version : imported !== undefined ? readStoryDataFormatVersion(imported)
-      : storyDataFormatVersion(authored ? [authored] : [], uri => this.documents.getText(uri));
+    const version = override ? override.version : readStoryDataFormatVersion(this.effectiveStoryDataText());
     this._target = resolveSpindleTarget(this.installedVersion, version);
 
     // Declarations use the indexed passage body, including compact boundaries.

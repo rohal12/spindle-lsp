@@ -2,12 +2,13 @@ import { pairMarkup, pieceOffset, tokenizeMarkupTolerant, type MarkupDiagnostic,
 import type { DiagnosticData } from '../core/diagnostic-codes.js';
 import type { PassageMarkup } from '../core/markup/passage-markup.js';
 import { textAt } from '../core/markup/source-view.js';
+import { walkNodes } from '../core/markup/tree.js';
 import type { Position } from '../core/types.js';
 
 interface Region {
   source: string;
   at: Position;
-  prefixes: Map<string, string | undefined>;
+  edits: Map<string, { prefix: string; opener: number } | undefined>;
 }
 
 /** Shared, bounded validation of closing-tag edits for one document version. */
@@ -22,18 +23,19 @@ export class ClosingTagEdits {
     if (!region) {
       const source = (owner?.text ?? passage.content).trimEnd();
       const end = owner ? pieceOffset(owner, source.length) : source.length;
-      region = { source, at: passage.position(end), prefixes: new Map() };
+      region = { source, at: passage.position(end), edits: new Map() };
       this.regions.set(key, region);
     }
-    if (!region.prefixes.has(closer)) {
-      region.prefixes.set(closer, this.prefix(region.source, closer, passage.doc.context.macros));
+    if (!region.edits.has(closer)) {
+      region.edits.set(closer, this.validate(region.source, closer, passage.doc.context.macros));
     }
-    const prefix = region.prefixes.get(closer);
-    return prefix === undefined ? undefined : { kind: 'unclosed-block', closer, at: region.at, prefix };
+    const edit = region.edits.get(closer);
+    if (!edit || (owner ? pieceOffset(owner, edit.opener) : edit.opener) !== found.start) return undefined;
+    return { kind: 'unclosed-block', closer, at: region.at, prefix: edit.prefix };
   }
 
-  /** Ask tooling whether the insertion forms a closer and pairs without an error. */
-  private prefix(source: string, closer: string, macros: readonly ToolingMacro[]): string | undefined {
+  /** Ask tooling which opener the inserted closer actually repairs. */
+  private validate(source: string, closer: string, macros: readonly ToolingMacro[]): { prefix: string; opener: number } | undefined {
     for (const prefix of ['', ' ']) {
       const start = source.length + prefix.length;
       const end = start + closer.length;
@@ -46,8 +48,12 @@ export class ClosingTagEdits {
       const last = tokens.at(-1);
       if (!last || (last.type !== 'macro' && last.type !== 'html') || !last.isClose
           || last.start !== start || last.end !== end) continue;
-      const { errors } = pairMarkup(tokens, { macros });
-      return errors.some(error => error.start === start) ? undefined : prefix;
+      const { nodes, errors } = pairMarkup(tokens, { macros });
+      if (errors.some(error => error.start === start)) return undefined;
+      for (const node of walkNodes(nodes)) {
+        if (node.body?.close?.start === start) return { prefix, opener: node.token.start };
+      }
+      return undefined;
     }
     return undefined;
   }

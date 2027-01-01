@@ -372,6 +372,21 @@ describe('computeRename', () => {
       .toEqual(expected);
   });
 
+  it.each([{ line: 1, character: 12 }, { line: 3, character: 2 }, { line: 3, character: 10 }])
+    ('normalizes widget capitalization from %j (#750)', position => {
+      const uri = 'file:///widgets.tw';
+      const content = ':: W [widget]\n{widget "badge"}Hi{/widget}\n:: Start\n{badge} {Badge}';
+      const ws = createWorkspace({ name: 'widgets.tw', content });
+      try {
+        const edits = computeRename(uri, position, 'Badge', ws);
+        expect(edits.get(uri)).toHaveLength(2);
+        const renamed = applyRenameToFiles({ 'widgets.tw': content }, edits)['widgets.tw'];
+        expect(renamed).toBe(':: W [widget]\n{widget "Badge"}Hi{/widget}\n:: Start\n{Badge} {Badge}');
+        ws.documents.update(uri, renamed);
+        expect(computeRename(uri, position, 'Badge', ws).size).toBe(0);
+      } finally { ws.dispose(); }
+    });
+
   it.each(['include', 'option', 'hello'])('allows case-only renames of widget %s (#313)', name => {
     const uri = 'file:///widgets.tw';
     const content = `:: W [widget]\n{widget "${name}"}Hi{/widget}\n:: Start\n{${name}}`;

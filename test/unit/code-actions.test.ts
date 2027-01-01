@@ -230,6 +230,22 @@ describe('computeCodeActions on the diagnostics of the tooling API', () => {
     expect(after).toEqual([]);
   });
 
+  it.each([
+    ['{if true}{if true}Hello', 'SP101', 'Insert {/if}'],
+    ['<div><DIV>Hello', 'SP102', 'Insert </DIV>'],
+  ])('offers a closer only for the opener it repairs in %s (#751)', (body, code, title) => {
+    const ws = createWorkspace({ name: 'test.tw', content: `${vars}:: Start\n${body}` });
+    try {
+      const diagnostics = computeDiagnostics(uri, ws).filter(d => d.code === code)
+        .sort((a, b) => a.range.start.character - b.range.start.character);
+      expect(diagnostics).toHaveLength(2);
+      const [outer, inner] = diagnostics;
+      expect(computeCodeActions(uri, [outer], ws).some(action => action.title.startsWith('Insert '))).toBe(false);
+      const after = applyAndDiagnose(ws, uri, [inner], title);
+      expect(after.filter(d => d.code === code).map(d => d.range)).toEqual([outer.range]);
+    } finally { ws.dispose(); }
+  });
+
   it.each(['\n', '\r\n'].flatMap(eol => [0, 1, 2, 3].flatMap(escapes =>
     [false, true].map(trailing => ({ eol, escapes, trailing })),
   )))('closes a block after trailing escapes: %j (#352)', ({ eol, escapes, trailing }) => {

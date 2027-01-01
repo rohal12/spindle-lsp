@@ -5,7 +5,7 @@ import { openPlaySession } from '@rohal12/spindle/play';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { computeRename } from '../../src/plugins/rename.js';
-import { readStoryDataFormat, storyDataFormatVersion } from '../../src/core/workspace/story-format.js';
+import { readStoryDataFormat, readStoryDataFormatVersion } from '../../src/core/workspace/story-format.js';
 
 const uri = 'file:///story.tw';
 const models: WorkspaceModel[] = [];
@@ -44,7 +44,7 @@ it.each([
 ])('uses compiler version semantics for %s (#185)', (data, version) => {
   const text = `:: StoryData\n${data}\n:: Start\nHello`;
   const model = workspace(text);
-  expect(storyDataFormatVersion(model.passages.getAllPassages(), () => text)).toBe(version);
+  expect(readStoryDataFormatVersion(model.passages.getStoryDataText(model.getEffectiveAuthoredPassage('StoryData')))).toBe(version);
   if (version) expect(model.target).toMatchObject({ version, source: 'story-data', supported: false });
 });
 
