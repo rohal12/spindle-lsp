@@ -23,7 +23,7 @@ import { readInstalledSpindleVersion, resolveSpindleTarget } from './spindle-ver
 import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
-import { isRuntimePassage } from '../parsing/passage-parser.js';
+import { isRuntimePassage, parseCompilerTwee } from '../parsing/passage-parser.js';
 import { allocateMediaDestinations, formattingSourcePath, isCompilerHtmlSource, isLegacyFormattingPath, mediaStoryKey, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
 import { effectiveStorySources, type ImportedPassage, type StoryPassage, type StorySource } from './story-sources.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
@@ -119,6 +119,7 @@ export class WorkspaceModel extends EventEmitter {
   private compilerOrder = new Map<string, number>();
   private compilerProject?: CompilerProject;
   private compilerSources?: ReadonlyMap<string, 'story' | 'script'>;
+  private compilerStoryData = new Map<string, { text: string; twee2Compat: boolean; formats: Array<string | undefined> }>();
   get compilerStart(): string | undefined { return this.compilerProject?.startPassage; }
   private liveMedia?: NonNullable<CompilerProject['media']>;
   private mediaDirty = true;
@@ -593,10 +594,37 @@ export class WorkspaceModel extends EventEmitter {
     const override = this.compilerProject?.format;
     if (override) return override.isTwine2 ? resolveStoryFormat([override.name]) : { name: override.name, isSpindle: false };
     const imported = this.getEffectiveImportedStoryData();
+    if (imported !== undefined) return resolveStoryFormat([readStoryDataFormat(imported)]);
     const authored = this.getEffectiveAuthoredPassage('StoryData');
-    return resolveStoryFormat(imported !== undefined ? [readStoryDataFormat(imported)] : storyDataFormats(
-      authored ? [authored] : [], uri => this.documents.getText(uri),
-    ));
+    if (!authored) return UNDECLARED_STORY_FORMAT;
+    // The tolerant editor index keeps StoryData in a document whose header the
+    // compiler rejects. Only compiler-accepted StoryData can decide the format
+    // gate, so a malformed companion cannot silence compiler-syntax diagnostics.
+    const formats = this.compilerStoryDataFormats();
+    return resolveStoryFormat(formats.length > 0 ? [formats.at(-1)] : []);
+  }
+
+  /** StoryData formats from the public compiler, in source order, cached per document version. */
+  private compilerStoryDataFormats(): Array<string | undefined> {
+    const formats: Array<string | undefined> = [];
+    for (const uri of [...this.documents.getUris()].sort(this.compareSources)) {
+      if (!this.includesStoryData(uri) || this.isMacroSource(uri)) continue;
+      const text = this.documents.getText(uri);
+      if (text === undefined) continue;
+      const twee2Compat = this.usesTwee2(uri);
+      let cached = this.compilerStoryData.get(uri);
+      if (!cached || cached.text !== text || cached.twee2Compat !== twee2Compat) {
+        cached = {
+          text, twee2Compat,
+          formats: parseCompilerTwee(text, twee2Compat).passages
+            .filter(passage => passage.name === 'StoryData')
+            .map(passage => readStoryDataFormat(passage.text)),
+        };
+        this.compilerStoryData.set(uri, cached);
+      }
+      formats.push(...cached.formats);
+    }
+    return formats;
   }
 
   /**
