@@ -526,6 +526,18 @@ describe('CLI check on a story in another format', () => {
     expect(errors).toBe('');
   });
 
+  it('reports fatal Twee syntax before unreachable foreign StoryData (#749)', async () => {
+    project('Spindle');
+    writeFileSync(join(dir, 'src/story/z-broken.tw'), `:: Broken ]\n${storyData('SugarCube')}`);
+    const { exitCode, output, errors } = await check(['--format', 'json']);
+    expect(exitCode).toBe(1);
+    expect(errors).toBe('');
+    expect(JSON.parse(output).files).toEqual(expect.arrayContaining([expect.objectContaining({
+      uri: expect.stringMatching(/\/z-broken\.tw$/),
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'SP002' })]),
+    })]));
+  });
+
   it('checks a story whose StoryData does not parse as before', async () => {
     project('SugarCube"');
     const { exitCode, errors } = await check(['--format', 'json']);

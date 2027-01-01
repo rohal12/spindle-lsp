@@ -15,6 +15,7 @@ export class PassageIndex {
 
   /** Per-URI list of passages. */
   private byUri = new Map<string, Passage[]>();
+  private readonly storyData = new WeakMap<Passage, string>();
 
   /** The documents' URIs in a fixed (sorted) order, so lookups never depend on the order documents were opened. */
   private sortedUris: string[] | null = null;
@@ -33,7 +34,8 @@ export class PassageIndex {
 
     const lines = splitLines(text);
     const passages: Passage[] = [];
-    const legacy = twee2Compat && new Map(parseCompilerTwee(text, true).passages
+    const compiled = twee2Compat ? parseCompilerTwee(text, true).passages : undefined;
+    const legacy = compiled && new Map(compiled
       .map(passage => [(passage.source?.line ?? 0) - 1, passage]));
 
     for (let i = 0; i < lines.length; i++) {
@@ -76,6 +78,17 @@ export class PassageIndex {
     }
 
     if (passages.length > 0) {
+      const metadata = passages.filter(passage => passage.name === 'StoryData');
+      if (metadata.length > 0) {
+        // Keep the editor's tolerant headers, but only compiler-accepted
+        // StoryData can supply metadata to the project.
+        const bodies = new Map((compiled ?? parseCompilerTwee(text).passages)
+          .filter(passage => passage.name === 'StoryData').map(passage => [passage.source?.line, passage.text]));
+        for (const passage of metadata) {
+          const body = bodies.get(passage.headerEnd.start.line + 1);
+          if (body !== undefined) this.storyData.set(passage, body);
+        }
+      }
       this.byUri.set(uri, passages);
       this.sortedUris = null;
     }
@@ -148,6 +161,20 @@ export class PassageIndex {
   /** Get all passages in a specific document. */
   getPassagesInDocument(uri: string): Passage[] {
     return this.byUri.get(uri) ?? [];
+  }
+
+  /** The compiler's normalized body for a StoryData header it accepted. */
+  getStoryDataText(passage: Passage | undefined): string | undefined {
+    return passage && this.storyData.get(passage);
+  }
+
+  getDocumentStoryDataText(uri: string): string | undefined {
+    const passages = this.getPassagesInDocument(uri);
+    for (let i = passages.length - 1; i >= 0; i--) {
+      const content = this.getStoryDataText(passages[i]);
+      if (content !== undefined) return content;
+    }
+    return undefined;
   }
 
   /** The documents that hold a passage, in sorted URI order (never the order they were opened in). */
