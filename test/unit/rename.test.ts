@@ -388,6 +388,33 @@ describe('computeRename', () => {
       ws.dispose();
     }
   });
+
+  it('applies a widget capitalization rename from a call that already matches the new name (#750)', () => {
+    const files = {
+      'widgets.tw': ':: W [widget]\n{widget "badge"}Hi{/widget}',
+      'start.tw': ':: Start\n{badge} {Badge}',
+    };
+    const ws = createWorkspace(
+      ...Object.entries(files).map(([name, content]) => ({ name, content })),
+    );
+    const expected = {
+      'widgets.tw': ':: W [widget]\n{widget "Badge"}Hi{/widget}',
+      'start.tw': ':: Start\n{Badge} {Badge}',
+    };
+    try {
+      // Starting from the call whose spelling already equals the new name must
+      // still rename the definition and the other calls.
+      const matchingCall = { line: 1, character: 9 };
+      expect(prepareRename('file:///start.tw', matchingCall, ws)!.placeholder).toBe('Badge');
+      expect(applyRenameToFiles(files, computeRename('file:///start.tw', matchingCall, 'Badge', ws)))
+        .toEqual(expected);
+      expect(applyRenameToFiles(files, computeRename('file:///start.tw', { line: 1, character: 2 }, 'Badge', ws)))
+        .toEqual(expected);
+      expect(computeRename('file:///start.tw', matchingCall, 'Badge', ws).size).toBeGreaterThan(0);
+    } finally {
+      ws.dispose();
+    }
+  });
 });
 
 describe('computeRename: executable references in StoryInit and strings (#44)', () => {

@@ -226,7 +226,21 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
     }
 
     case 'widget': {
-      if (newName === symbol.name) return new Map();
+      const invocationRefs = findWidgetReferences(symbol.name, workspace, false).filter(ref => inScope(ref.uri));
+      const widget = workspace.widgets.getWidget(symbol.name);
+      // A cursor on a call already spelled as `newName` does not mean there is
+      // no work: the definition or other calls may still use a different case.
+      if (newName === symbol.name) {
+        const spellingAt = (ref: { uri: string; range: Range }) => {
+          const doc = workspace.documents.getText(ref.uri);
+          return doc === undefined
+            ? undefined
+            : splitLines(doc)[ref.range.start.line]?.slice(ref.range.start.character, ref.range.end.character);
+        };
+        const definitionMatches = !widget || !inScope(widget.uri) || widget.name === newName;
+        const callsMatch = invocationRefs.every(ref => ref.implicit || spellingAt(ref) === newName);
+        if (definitionMatches && callsMatch) return new Map();
+      }
       if (!/^[A-Za-z][\w-]*$/.test(newName)) {
         throw new RenameError(
           `Cannot rename to ${JSON.stringify(newName)}: a widget name must start with a letter and contain only letters, digits, _ and - to be called as {name}.`,
@@ -251,7 +265,6 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
         }
       }
       // Rename invocations
-      const invocationRefs = findWidgetReferences(symbol.name, workspace, false).filter(ref => inScope(ref.uri));
       // Brackets dispatch to the fixed name `link`. There is no widget name
       // to edit, so changing dispatch would silently leave these calls behind.
       const implicit = invocationRefs.find(ref => ref.implicit);
@@ -265,7 +278,6 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
       }
 
       // Rename definition (just the name, keeping any quotes)
-      const widget = workspace.widgets.getWidget(symbol.name);
       if (widget && inScope(widget.uri)) {
         addEdit(widget.uri, widget.nameRange, newName);
       }
