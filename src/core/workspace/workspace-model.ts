@@ -98,9 +98,9 @@ export class WorkspaceModel extends EventEmitter {
   private formatContextAvailable = true;
 
   /**
-   * The Spindle the project targets: the version installed under the
-   * workspace root, else StoryData's `format-version`. Only a version below
-   * {@link MINIMUM_SPINDLE_VERSION} matters (it is reported, not emulated).
+   * The Spindle the project targets: the compiler's explicit format version,
+   * otherwise the installed version or StoryData's `format-version`. Versions
+   * below {@link MINIMUM_SPINDLE_VERSION} trigger a compatibility warning.
    */
   private _target: SpindleTarget;
   get target(): SpindleTarget {

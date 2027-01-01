@@ -36,7 +36,7 @@ import {
   sameCompilerProject, TWEE_SOURCE_GLOB,
   usesTwee2, type CompilerProject, type CompilerSources,
 } from '../core/workspace/compiler-project.js';
-import { spindleWorkspaceManifests, unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
+import { spindleWorkspaceManifests, unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import {
   MACRO_SOURCE_GLOB,
   canDiscoverProjectPath,
@@ -477,7 +477,6 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   let compilerContextPaths = new Set<string>();
   let compilerInputs = new Set<string>();
   let compilerFormatDirs = new Set<string>();
-  let startupWarning: string | undefined;
   let startupConfigError: string | undefined;
   let startupSchemaErrors: string[] = [];
   let scanRevision = 0;
@@ -520,14 +519,6 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     },
   });
   console.error('[spindle-lsp] workspaceRoot:', workspaceRoot ?? 'undefined');
-  const target: SpindleTarget = workspace.target;
-  console.error('[spindle-lsp] target Spindle:', target.version ? `${target.version} (${target.source})` : 'not detected');
-  if (!target.supported) {
-    const message = unsupportedVersionMessage(target);
-    console.error('[spindle-lsp] WARNING:', message);
-    // Shown once the client is connected; diagnostics (SP001) repeat it per project
-    startupWarning = `spindle-lsp: ${message}`;
-  }
 
   // Load and filter plugins
   activePlugins = loadPlugins(allPlugins, config);
@@ -748,11 +739,6 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   function initialized(watchFiles = true): void {
     if (startupConfigError) showError(startupConfigError);
     showSchemaErrors(startupSchemaErrors);
-    if (startupWarning) {
-      void connection.sendNotification(ShowMessageNotification.type, {
-        type: MessageType.Warning, message: startupWarning,
-      }).catch(() => { /* The client may already have disconnected. */ });
-    }
     const relativeProjectWatchers = registerRequest !== undefined && watchRelativePaths;
     const watchers: FileSystemWatcher[] = relativeProjectWatchers ? []
       : SOURCE_WATCH_PATTERNS.map(globPattern => ({ globPattern }));
@@ -1349,6 +1335,17 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         console.error('[spindle-lsp] scanned', initialContents.size, 'files from root:', realProjectRoot ?? 'undefined');
         workspace.initialize(initialContents);
         console.error('[spindle-lsp] workspace initialized, macros:', workspace.macros.getAllMacros().length);
+        if (workspace.isSpindleProject()) {
+          const target = workspace.target;
+          console.error('[spindle-lsp] target Spindle:', target.version ? `${target.version} (${target.source})` : 'not detected');
+          if (!target.supported) {
+            const message = unsupportedVersionMessage(target);
+            console.error('[spindle-lsp] WARNING:', message);
+            void connection.sendNotification(ShowMessageNotification.type, {
+              type: MessageType.Warning, message: `spindle-lsp: ${message}`,
+            }).catch(() => { /* The client may already have disconnected. */ });
+          }
+        }
       }
     } catch (error) {
       if (revision !== scanRevision) return;

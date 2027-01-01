@@ -1794,8 +1794,8 @@ describe('Integration: LSP server over stdio', () => {
     const session = await startLsp(dir);
     const uri = uriFor(dir, 'story.tw');
     await session.waitForDiagnostics(uri, hasCode('SP001'));
-    expect(session.warnings).toEqual([expect.stringContaining('0.59.0')]);
     expect(await documentSymbolNames(session, uri)).toContain('Start');
+    expect(session.warnings).toEqual([expect.stringContaining('0.59.0')]);
 
     const beforeUpgrade = session.publishes.length;
     declare('0.64.53');
@@ -1807,6 +1807,33 @@ describe('Integration: LSP server over stdio', () => {
     install('0.59.0');
     await watchedFileChanged(session, pathToFileURL(manifest).href, 2);
     await session.waitForDiagnostics(uri, hasCode('SP001'), beforeDowngrade);
+  });
+
+  it.each([
+    { pinned: '0.59.0', installed: '0.64.106', warns: true },
+    { pinned: '0.64.106', installed: '0.59.0', warns: false },
+  ])('uses pinned Spindle $pinned for startup warnings with $installed installed (#756)', async ({ pinned, installed, warns }) => {
+    const dir = makeTempWorkspace({
+      'package.json': JSON.stringify({ dependencies: { '@rohal12/spindle': installed } }),
+      'twee-ts.config.json': '{"sources":["story.tw"],"formatId":"pinned","formatPaths":["formats"]}',
+      'story.tw': ':: StoryTitle\nPinned\n:: Start\n',
+    });
+    const folder = join(dir, 'formats/pinned');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'format.js'), `window.storyFormat(${JSON.stringify({
+      name: 'Spindle', version: pinned, source: '<html><head></head><body>{{STORY_DATA}}</body></html>',
+    })});`);
+    const packageDir = join(dir, 'node_modules/@rohal12/spindle');
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ version: installed }));
+
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(uri, () => true);
+    expect(await documentSymbolNames(session, uri)).toContain('Start');
+    expect(session.errors).toEqual([]);
+    expect(session.latest(uri)?.some(diagnostic => diagnostic.code === 'SP001')).toBe(warns);
+    expect(session.warnings).toEqual(warns ? [expect.stringContaining(`Spindle ${pinned} is older`)] : []);
   });
 
   it('tracks hoisted Spindle through sibling manifests with BOMs (#473, #474)', async () => {
