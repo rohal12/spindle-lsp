@@ -3317,6 +3317,7 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.conn.sendRequest('textDocument/definition', {
       textDocument: { uri }, position: { line: 1, character: 3 },
     })).toMatchObject({ uri: uriFor(dir, 'meta.tw'), range: { start: { line: 3 } } });
+    await didOpen(session, uriFor(dir, 'meta.tw'), ':: StoryData\n{"format":"Spindle"}\n:: StoryVariables\n:: Café\n');
     const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
       textDocument: { uri }, position: { line: 1, character: 3 }, newName: 'Hall',
     });
@@ -3325,6 +3326,55 @@ describe('Integration: LSP server over stdio', () => {
       [uriFor(dir, 'meta.tw')]: [expect.objectContaining({ newText: 'Hall' })],
     });
     expect(session.errors).toEqual([]);
+  });
+
+  it.each([false, true])('requires an editor snapshot of a Windows-1252 rename target (versioned: %s, #755)', async documentChanges => {
+    const story = ':: Start\n:: Room\n';
+    const chapter = Buffer.concat([
+      Buffer.from(':: Chapter\nBefore '), Buffer.from([0xe2, 0x82]), Buffer.from(' [[Room]] after\n'),
+    ]);
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","chapter.tw"]}', 'story.tw': story,
+    });
+    writeFileSync(join(dir, 'chapter.tw'), chapter);
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges } } });
+    const uri = uriFor(dir, 'story.tw');
+    const chapterUri = uriFor(dir, 'chapter.tw');
+    await didOpen(session, uri, story);
+    const rename = () => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 1, character: 4 }, newName: 'Garden',
+    });
+    await expect(rename()).rejects.toThrow(`Cannot rename: ${chapterUri} changed or could not be read.`);
+
+    const editorText = chapter.toString('utf8');
+    await didOpen(session, chapterUri, editorText);
+    const edit = await rename();
+    const documentEdit = edit.documentChanges?.find(change => 'textDocument' in change && change.textDocument.uri === chapterUri);
+    const changes = documentEdit && 'edits' in documentEdit ? documentEdit.edits : edit.changes?.[chapterUri];
+    expect(changes).toBeDefined();
+    expect(TextDocument.applyEdits(TextDocument.create(chapterUri, 'twee', 1, editorText), changes!))
+      .toBe(':: Chapter\nBefore � [[Garden]] after\n');
+  });
+
+  it('withholds cross-file quick fixes targeting closed Windows-1252 sources (#755)', async () => {
+    const story = ':: Start\n{$missing}\n';
+    const defaults = ':: StoryVariables\n$other = "Café"';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","defaults.tw"]}', 'story.tw': story,
+    });
+    writeFileSync(join(dir, 'defaults.tw'), defaults, 'latin1');
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const defaultsUri = uriFor(dir, 'defaults.tw');
+    await didOpen(session, uri, story);
+    const diagnostic = (await session.waitForDiagnostics(uri, hasCode('SP200'))).find(item => item.code === 'SP200')!;
+    const actions = () => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    const title = "Declare '$missing' in StoryVariables";
+    expect(await actions()).not.toContainEqual(expect.objectContaining({ title }));
+    await didOpen(session, defaultsUri, defaults);
+    expect(await actions()).toContainEqual(expect.objectContaining({ title, edit: { changes: { [defaultsUri]: expect.any(Array) } } }));
   });
 
   it.each(['latin1', 'utf16le'] as const)('routes navigation through the physical path and other aliases of a %s source (#680)', async encoding => {

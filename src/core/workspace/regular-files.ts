@@ -8,7 +8,7 @@ const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 // Only the C1 byte range differs from Latin-1. Use the WHATWG mapping even
 // on Node builds whose TextDecoder treats the Windows-1252 label as Latin-1.
 const windows1252C1 = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
-export type TextEncoding = 'utf8' | 'compiler';
+export type TextEncoding = 'utf8' | 'compiler' | 'compiler-unicode';
 
 /** Check discovery candidates without excluding directories during traversal. */
 export function isRegularFile(path: string): boolean {

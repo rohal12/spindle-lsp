@@ -662,9 +662,9 @@ export class WorkspaceModel extends EventEmitter {
     this.markup.invalidate();
 
     // The target version only decides whether to warn
-    const override = this.compilerProject?.format;
-    const version = override ? override.version : readStoryDataFormatVersion(this.effectiveStoryDataText());
-    this._target = resolveSpindleTarget(this.installedVersion, version);
+    const format = this.compilerProject?.format;
+    const version = format ? undefined : readStoryDataFormatVersion(this.effectiveStoryDataText());
+    this._target = resolveSpindleTarget(this.installedVersion, version, format);
 
     // Declarations use the indexed passage body, including compact boundaries.
     this.variables.setDeclarations('$', this.getVariableDefaults('StoryVariables'));

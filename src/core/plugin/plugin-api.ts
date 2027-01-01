@@ -53,8 +53,8 @@ export interface PluginContext {
   documentLanguageId?(uri: string): string | undefined;
   /** Whether the path still resolves to the source represented in the index. */
   isCurrentEditTarget?(uri: string): boolean;
-  /** Whether the live buffer or disk text still matches the indexed source. */
-  isCurrentIndexedSource?(uri: string): boolean;
+  /** Whether source text matches the index, optionally requiring reliable editor coordinates. */
+  isCurrentIndexedSource?(uri: string, purpose?: 'edit'): boolean;
   /** Whether the macro configuration used to index references is still current. */
   isCurrentMacroConfig?(allowStartupFallback?: boolean): boolean;
   /** Whether the story inputs still agree with the name index, or null if the request is stale. */

@@ -20,6 +20,22 @@ function observationResult(observation: Observation): CallToolResult {
   return result(formatObservation(observation), data);
 }
 
+function completedMoveResult(observation: Observation): CallToolResult {
+  try {
+    return observationResult(observation);
+  } catch {
+    // The worker has already returned from the move. Report its outcome even
+    // when the observation exceeds the response budget.
+    const { passage, turn } = observation;
+    const preview = passage.length > 256 ? `${passage.slice(0, 256)}…` : passage;
+    return result(
+      `The play operation completed and updated the session. The full observation could not be returned.\n`
+      + `Passage: ${JSON.stringify(preview)} (turn ${turn})`,
+      { observationOmitted: true, passage: preview, turn },
+    );
+  }
+}
+
 /** Run a handler, turning anything it throws into an MCP tool error. */
 async function guarded(handler: () => Promise<CallToolResult>): Promise<CallToolResult> {
   try {
@@ -79,7 +95,7 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
     },
     args =>
       guarded(async () =>
-        observationResult(await sessions.run(args.session, session => session.step(args.action, args.value))),
+        completedMoveResult(await sessions.run(args.session, session => session.step(args.action, args.value))),
       ),
   );
 
@@ -88,7 +104,7 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
     'Jump to a passage in a play session.',
     { session: sessionId, passage: z.string().describe('Passage name') },
     args =>
-      guarded(async () => observationResult(await sessions.run(args.session, session => session.goto(args.passage)))),
+      guarded(async () => completedMoveResult(await sessions.run(args.session, session => session.goto(args.passage)))),
   );
 
   server.tool(

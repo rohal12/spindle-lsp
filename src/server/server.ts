@@ -1079,14 +1079,18 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     });
   }
 
-  function isCurrentIndexedSource(uri: string): boolean {
+  function isCurrentIndexedSource(uri: string, purpose?: 'edit'): boolean {
     const indexedText = workspace.documents.getText(uri);
     const editor = editorDocument(uri);
     if (editor) return editor.getText() === indexedText;
     if (!uri.startsWith('file:')) return true;
     const path = uriToFsPath(uri);
+    const encoding = diskSourceEncoding(path);
     try {
-      return readRegularFile(path, undefined, diskSourceEncoding(path)) === indexedText;
+      // Without an editor buffer, the compiler's Windows-1252 fallback
+      // cannot establish the editor's character offsets.
+      return readRegularFile(path, undefined, purpose === 'edit' && encoding === 'compiler'
+        ? 'compiler-unicode' : encoding) === indexedText;
     } catch {
       return false;
     }

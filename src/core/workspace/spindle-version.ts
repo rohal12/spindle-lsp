@@ -19,7 +19,7 @@ export interface SpindleTarget {
   /** The target version (`major.minor.patch`), or undefined if undetectable. */
   version: string | undefined;
   /** Where the version came from. */
-  source: 'installed' | 'story-data' | 'default';
+  source: 'compiler-format' | 'installed' | 'story-data' | 'default';
   /** False when the version is known and older than {@link MINIMUM_SPINDLE_VERSION}. */
   supported: boolean;
 }
@@ -204,14 +204,17 @@ function spindleVersionOf(pkg: { version?: unknown } | undefined): string | unde
 }
 
 /**
- * Resolve the target Spindle. In order: the `installed` version (see
- * readInstalledSpindleVersion), then the `format-version` the project's
- * StoryData declares, then nothing. The LSP's own copy of Spindle is
- * deliberately not consulted: it is the build-time copy and says nothing
- * about the story's runtime.
+ * An explicit compiler format determines the runtime. Without one, use the
+ * project's installed version, then the version declared in StoryData.
  */
-export function resolveSpindleTarget(installed: string | undefined, storyDataFormatVersion?: string): SpindleTarget {
-  for (const [version, source] of [[installed, 'installed'], [storyDataFormatVersion, 'story-data']] as const) {
+export function resolveSpindleTarget(
+  installed: string | undefined,
+  storyDataFormatVersion?: string,
+  compilerFormat?: { version?: string },
+): SpindleTarget {
+  const candidates = compilerFormat ? [[compilerFormat.version, 'compiler-format']] as const
+    : [[installed, 'installed'], [storyDataFormatVersion, 'story-data']] as const;
+  for (const [version, source] of candidates) {
     const triple = version ? parseSpindleVersion(version) : undefined;
     if (triple) return { version: triple.join('.'), source, supported: atLeast(triple, MINIMUM_SPINDLE_VERSION) };
   }
@@ -220,6 +223,7 @@ export function resolveSpindleTarget(installed: string | undefined, storyDataFor
 
 /** Message for the diagnostic and the startup log when the target is below the floor. */
 export function unsupportedVersionMessage(target: SpindleTarget): string {
+  const update = target.source === 'compiler-format' ? 'the compiler-selected Spindle story format' : '@rohal12/spindle';
   return `Spindle ${target.version} is older than ${MINIMUM_SPINDLE_VERSION}, the oldest version spindle-lsp supports. ` +
-    `Update @rohal12/spindle to ${MINIMUM_SPINDLE_VERSION} or later.`;
+    `Update ${update} to ${MINIMUM_SPINDLE_VERSION} or later.`;
 }

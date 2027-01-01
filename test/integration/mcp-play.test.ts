@@ -417,6 +417,37 @@ ${'x'.repeat(1_000_000)}
     }
   });
 
+  it.each(['step', 'goto'] as const)('reports a completed %s when its observation is too large (#757)', async move => {
+    const { call } = await connect();
+    const directory = mkdtempSync(join(tmpdir(), 'spindle-play-large-move-'));
+    try {
+      const file = join(directory, 'large.twee');
+      writeFileSync(file, `:: StoryTitle
+Large observation
+:: StoryData
+{"ifid":"7E95B777-0E72-4603-AA57-049388D05756","format":"spindle"}
+:: StoryVariables
+$visits = 0
+:: Start
+[[Large]]
+:: Large
+{do}$visits++{/do}
+${'x'.repeat(1_000_000)}
+`);
+      const { id, observation } = await start(call, file);
+      const args = move === 'step' ? { action: observation.actions.find(action => action.target === 'Large')!.id }
+        : { passage: 'Large' };
+      const completed = await call(`spindle_play_${move}`, { session: id, ...args });
+      expect(completed.isError, completed.content[0].text).toBeFalsy();
+      expect(completed.content[0].text).toContain('completed and updated the session');
+      expect(completed.structuredContent).toEqual({ observationOmitted: true, passage: 'Large', turn: observation.turn + 1 });
+      expect(JSON.stringify(completed).length).toBeLessThan(1000);
+      expect((await call('spindle_play_vars', { session: id, get: ['visits'] })).structuredContent).toEqual({ visits: 1 });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('returns a bounded error for a shared variable graph and keeps sessions usable (#348)', async () => {
     const { call, sessions } = await connect();
     const directory = mkdtempSync(join(tmpdir(), 'spindle-play-shared-'));
