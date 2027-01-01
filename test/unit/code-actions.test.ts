@@ -246,6 +246,18 @@ describe('computeCodeActions on the diagnostics of the tooling API', () => {
     } finally { ws.dispose(); }
   });
 
+  it('keeps markup diagnostics for deeply nested unclosed elements', () => {
+    const depth = 5_000;
+    const content = `${vars}:: Start\n${'<div>'.repeat(depth)}Hello`;
+    const ws = createWorkspace({ name: 'test.tw', content });
+    try {
+      const diagnostics = computeDiagnostics(uri, ws).filter(d => d.code === 'SP102');
+      expect(diagnostics).toHaveLength(depth);
+      const repair = diagnostics.filter(d => d.data?.kind === 'unclosed-block');
+      expect(repair.map(d => d.range.start.character)).toEqual([(depth - 1) * '<div>'.length]);
+    } finally { ws.dispose(); }
+  });
+
   it.each(['\n', '\r\n'].flatMap(eol => [0, 1, 2, 3].flatMap(escapes =>
     [false, true].map(trailing => ({ eol, escapes, trailing })),
   )))('closes a block after trailing escapes: %j (#352)', ({ eol, escapes, trailing }) => {
