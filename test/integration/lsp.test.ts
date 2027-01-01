@@ -1794,8 +1794,8 @@ describe('Integration: LSP server over stdio', () => {
     const session = await startLsp(dir);
     const uri = uriFor(dir, 'story.tw');
     await session.waitForDiagnostics(uri, hasCode('SP001'));
-    expect(session.warnings).toEqual([expect.stringContaining('0.59.0')]);
     expect(await documentSymbolNames(session, uri)).toContain('Start');
+    expect(session.warnings).toEqual([expect.stringContaining('0.59.0')]);
 
     const beforeUpgrade = session.publishes.length;
     declare('0.64.53');
@@ -1807,6 +1807,33 @@ describe('Integration: LSP server over stdio', () => {
     install('0.59.0');
     await watchedFileChanged(session, pathToFileURL(manifest).href, 2);
     await session.waitForDiagnostics(uri, hasCode('SP001'), beforeDowngrade);
+  });
+
+  it.each([
+    { pinned: '0.59.0', installed: '0.64.106', warns: true },
+    { pinned: '0.64.106', installed: '0.59.0', warns: false },
+  ])('uses pinned Spindle $pinned for startup warnings with $installed installed (#756)', async ({ pinned, installed, warns }) => {
+    const dir = makeTempWorkspace({
+      'package.json': JSON.stringify({ dependencies: { '@rohal12/spindle': installed } }),
+      'twee-ts.config.json': '{"sources":["story.tw"],"formatId":"pinned","formatPaths":["formats"]}',
+      'story.tw': ':: StoryTitle\nPinned\n:: Start\n',
+    });
+    const folder = join(dir, 'formats/pinned');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'format.js'), `window.storyFormat(${JSON.stringify({
+      name: 'Spindle', version: pinned, source: '<html><head></head><body>{{STORY_DATA}}</body></html>',
+    })});`);
+    const packageDir = join(dir, 'node_modules/@rohal12/spindle');
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ version: installed }));
+
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(uri, () => true);
+    expect(await documentSymbolNames(session, uri)).toContain('Start');
+    expect(session.errors).toEqual([]);
+    expect(session.latest(uri)?.some(diagnostic => diagnostic.code === 'SP001')).toBe(warns);
+    expect(session.warnings).toEqual(warns ? [expect.stringContaining(`Spindle ${pinned} is older`)] : []);
   });
 
   it('tracks hoisted Spindle through sibling manifests with BOMs (#473, #474)', async () => {
@@ -3317,6 +3344,7 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.conn.sendRequest('textDocument/definition', {
       textDocument: { uri }, position: { line: 1, character: 3 },
     })).toMatchObject({ uri: uriFor(dir, 'meta.tw'), range: { start: { line: 3 } } });
+    await didOpen(session, uriFor(dir, 'meta.tw'), ':: StoryData\n{"format":"Spindle"}\n:: StoryVariables\n:: Café\n');
     const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
       textDocument: { uri }, position: { line: 1, character: 3 }, newName: 'Hall',
     });
@@ -3325,6 +3353,55 @@ describe('Integration: LSP server over stdio', () => {
       [uriFor(dir, 'meta.tw')]: [expect.objectContaining({ newText: 'Hall' })],
     });
     expect(session.errors).toEqual([]);
+  });
+
+  it.each([false, true])('requires an editor snapshot of a Windows-1252 rename target (versioned: %s, #755)', async documentChanges => {
+    const story = ':: Start\n:: Room\n';
+    const chapter = Buffer.concat([
+      Buffer.from(':: Chapter\nBefore '), Buffer.from([0xe2, 0x82]), Buffer.from(' [[Room]] after\n'),
+    ]);
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","chapter.tw"]}', 'story.tw': story,
+    });
+    writeFileSync(join(dir, 'chapter.tw'), chapter);
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges } } });
+    const uri = uriFor(dir, 'story.tw');
+    const chapterUri = uriFor(dir, 'chapter.tw');
+    await didOpen(session, uri, story);
+    const rename = () => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 1, character: 4 }, newName: 'Garden',
+    });
+    await expect(rename()).rejects.toThrow(`Cannot rename: ${chapterUri} changed or could not be read.`);
+
+    const editorText = chapter.toString('utf8');
+    await didOpen(session, chapterUri, editorText);
+    const edit = await rename();
+    const documentEdit = edit.documentChanges?.find(change => 'textDocument' in change && change.textDocument.uri === chapterUri);
+    const changes = documentEdit && 'edits' in documentEdit ? documentEdit.edits : edit.changes?.[chapterUri];
+    expect(changes).toBeDefined();
+    expect(TextDocument.applyEdits(TextDocument.create(chapterUri, 'twee', 1, editorText), changes!))
+      .toBe(':: Chapter\nBefore � [[Garden]] after\n');
+  });
+
+  it('withholds cross-file quick fixes targeting closed Windows-1252 sources (#755)', async () => {
+    const story = ':: Start\n{$missing}\n';
+    const defaults = ':: StoryVariables\n$other = "Café"';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","defaults.tw"]}', 'story.tw': story,
+    });
+    writeFileSync(join(dir, 'defaults.tw'), defaults, 'latin1');
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const defaultsUri = uriFor(dir, 'defaults.tw');
+    await didOpen(session, uri, story);
+    const diagnostic = (await session.waitForDiagnostics(uri, hasCode('SP200'))).find(item => item.code === 'SP200')!;
+    const actions = () => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    const title = "Declare '$missing' in StoryVariables";
+    expect(await actions()).not.toContainEqual(expect.objectContaining({ title }));
+    await didOpen(session, defaultsUri, defaults);
+    expect(await actions()).toContainEqual(expect.objectContaining({ title, edit: { changes: { [defaultsUri]: expect.any(Array) } } }));
   });
 
   it.each(['latin1', 'utf16le'] as const)('routes navigation through the physical path and other aliases of a %s source (#680)', async encoding => {

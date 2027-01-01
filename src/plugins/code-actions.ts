@@ -724,7 +724,7 @@ export const codeActionsPlugin: SpindlePlugin = {
   }),
   initialize(ctx: PluginContext) {
     const isCurrentTarget = ctx.isCurrentEditTarget ?? (() => true);
-    const isCurrentSource = (uri: string) => isCurrentTarget(uri) && ctx.isCurrentIndexedSource?.(uri) !== false;
+    const isCurrentSource = (uri: string) => isCurrentTarget(uri) && ctx.isCurrentIndexedSource?.(uri, 'edit') !== false;
     const isCurrentActionTarget = (uri: string) => ctx.workspace.documents.has(uri) ? isCurrentSource(uri) : isCurrentTarget(uri);
     const literals = supportsCodeActionLiterals(ctx.clientCapabilities);
     const compute = (uri: string, diagnostics: SpindleDiagnostic[],

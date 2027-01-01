@@ -668,10 +668,10 @@ export const renamePlugin: SpindlePlugin = {
           if (edits.size && isCurrentSource) {
             // Even a source without a planned edit can have gained a reference or declaration.
             const changed = workspace.documents.getUris().find(source =>
-              workspace.sharesStoryScope(uri, source) && !isCurrentSource(source));
+              workspace.sharesStoryScope(uri, source) && !isCurrentSource(source, edits.has(source) ? 'edit' : undefined));
             if (changed !== undefined) {
               return new ResponseError(ErrorCodes.InvalidParams,
-                `Cannot rename: ${changed} changed or could not be read. Reopen the source before renaming.`);
+                `Cannot rename: ${changed} changed or could not be read. Open the source in the editor to provide current text and coordinates.`);
             }
           }
           return conflictingRenameTargets(edits, ctx) ?? edit;

@@ -155,6 +155,11 @@ not have is an error (`spindle: No passage named "<name>" (in passage
 "<current>")`), and so is a special passage such as `StoryInit` (`spindle:
 Cannot navigate to special passage "StoryInit".`). The session stays open.
 
+If a step or jump completes but its observation exceeds the response limits,
+the tool reports success with `structuredContent` containing
+`{ observationOmitted: true, passage, turn }`. The passage name may be
+shortened. The move has already taken effect in the session.
+
 ### spindle_play_vars
 
 | Input     | Type     | Meaning                                                           |

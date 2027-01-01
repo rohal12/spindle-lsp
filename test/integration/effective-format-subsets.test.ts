@@ -379,6 +379,29 @@ it.each(['SugarCube', 'Spindle'])('gates edits using the compiler-selected %s fo
   }
 });
 
+it('warns about the compiler-selected Spindle version before the installed package (#756)', async () => {
+  const folder = join(directory, 'formats/pinned');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'format.js'), `window.storyFormat(${JSON.stringify({
+    name: 'Spindle', version: '0.59.0', source: '<html><head></head><body>{{STORY_DATA}}</body></html>',
+  })});`);
+  const installed = join(directory, 'node_modules/@rohal12/spindle');
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(join(installed, 'package.json'), '{"version":"0.64.106"}');
+  writeFileSync(join(directory, 'package.json'), '{"dependencies":{"@rohal12/spindle":"0.64.106"}}');
+  writeFileSync(join(directory, 'story.tw'), ':: StoryTitle\nPinned\n' + metadata('Spindle', '0.59.0') + ':: Start\n');
+  const compilerConfig = join(directory, 'twee-ts.config.json');
+  writeFileSync(compilerConfig, '{"sources":["story.tw"],"formatId":"pinned","formatPaths":["formats"]}');
+  const config = loadConfig(directory)!;
+  expect((await compile({ ...config, sources: config.sources!, noRemote: true })).format?.version).toBe('0.59.0');
+  expect(cli('check', '--format=json', 'story.tw').stdout).toContain('SP001');
+  expect(cli('format', '--check', 'story.tw').stderr).toContain('Spindle 0.59.0 is older');
+
+  writeFileSync(compilerConfig, '{"sources":["story.tw"]}');
+  expect(cli('check', '--format=json', 'story.tw').stdout).not.toContain('SP001');
+  expect(cli('format', '--check', 'story.tw').stderr).not.toContain('Spindle 0.59.0 is older');
+});
+
 it('reports an unresolved compiler format override as an error (#563)', async () => {
   const story = join(directory, 'story.tw');
   const input = metadata('Spindle') + '::  Start\n';

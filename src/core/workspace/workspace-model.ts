@@ -98,9 +98,9 @@ export class WorkspaceModel extends EventEmitter {
   private formatContextAvailable = true;
 
   /**
-   * The Spindle the project targets: the version installed under the
-   * workspace root, else StoryData's `format-version`. Only a version below
-   * {@link MINIMUM_SPINDLE_VERSION} matters (it is reported, not emulated).
+   * The Spindle the project targets: the compiler's explicit format version,
+   * otherwise the installed version or StoryData's `format-version`. Versions
+   * below {@link MINIMUM_SPINDLE_VERSION} trigger a compatibility warning.
    */
   private _target: SpindleTarget;
   get target(): SpindleTarget {
@@ -662,9 +662,9 @@ export class WorkspaceModel extends EventEmitter {
     this.markup.invalidate();
 
     // The target version only decides whether to warn
-    const override = this.compilerProject?.format;
-    const version = override ? override.version : readStoryDataFormatVersion(this.effectiveStoryDataText());
-    this._target = resolveSpindleTarget(this.installedVersion, version);
+    const format = this.compilerProject?.format;
+    const version = format ? undefined : readStoryDataFormatVersion(this.effectiveStoryDataText());
+    this._target = resolveSpindleTarget(this.installedVersion, version, format);
 
     // Declarations use the indexed passage body, including compact boundaries.
     this.variables.setDeclarations('$', this.getVariableDefaults('StoryVariables'));
