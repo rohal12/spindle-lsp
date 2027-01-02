@@ -3549,6 +3549,24 @@ describe('Integration: LSP server over stdio', () => {
     expect(compiled.passages.map(passage => passage.name)).toContain('Renamed');
   });
 
+  it.each([false, true])('preserves the implicit entry before a malformed header (with BOM: %s, #763)', async withBom => {
+    const bom = withBom ? '\uFEFF' : '';
+    const story = bom + ':: Start\nHello\n:: [invalid\n:: StoryData\n{"start":"Start"}\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 0, character: 5 + bom.length }, newName: 'Renamed',
+    });
+    const renamed = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), edit.changes![uri]);
+    expect(renamed.startsWith(bom + ':: StoryData')).toBe(true);
+    writeFileSync(join(dir, 'story.tw'), renamed);
+    const { story: compiled } = await compile({ sources: [dir], outputMode: 'twee3' });
+    expect(compiled.twine2.start).toBe('Renamed');
+    expect(compiled.passages).toContainEqual(expect.objectContaining({ name: 'Renamed', text: 'Hello' }));
+  });
+
   it('protects imported startup metadata and compiler-owned names during rename (#503, #504)', async () => {
     const story = ':: StoryVariables\n\n:: Lobby\n[[bell]] [[Library]] [[Hall]]\n:: Hall\n{unknownMacro}\n';
     const dir = makeTempWorkspace({

@@ -333,12 +333,22 @@ function preserveEntryPassage(
   const effective = workspace.getEffectiveAuthoredPassage('StoryData');
   if (!effective) {
     if (oldName !== 'Start') return;
-    const declaration = workspace.passages.getPassages(oldName).filter(passage => inScope(passage.uri)).at(-1)!;
-    const doc = workspace.markup.get(declaration.uri)!;
-    const end = doc.passages.at(-1)!.position(doc.passages.at(-1)!.content.length);
-    const eol = /\r\n|[\r\n]/.exec(doc.text)?.[0] ?? '\n';
-    addEdit(declaration.uri, { start: end, end }, `${eol}${eol}:: StoryData${eol}${JSON.stringify({ start: newName })}${eol}`);
-    return;
+    const sources = new Set(workspace.passages.getPassages(oldName).map(passage => passage.uri));
+    for (const uri of [...sources].reverse()) {
+      if (!inScope(uri) || !workspace.includesStoryData(uri)) continue;
+      const text = workspace.documents.getText(uri)!;
+      const parsed = parseCompilerTwee(text, workspace.usesTwee2(uri));
+      const start = parsed.passages.filter(passage => passage.name === oldName).at(-1);
+      if (!start?.source?.line) continue;
+      // Place metadata before the accepted Start so a later malformed header cannot hide it.
+      const line = start.source.line - 1;
+      const character = line === 0 ? text.match(/^\uFEFF+/)?.[0].length ?? 0 : 0;
+      const position = { line, character };
+      const eol = /\r\n|[\r\n]/.exec(text)?.[0] ?? '\n';
+      addEdit(uri, { start: position, end: position }, `:: StoryData${eol}${JSON.stringify({ start: newName })}${eol}${eol}`);
+      return;
+    }
+    throw new RenameError('Cannot preserve the entry passage: the compiler did not accept a Start passage in the project.');
   }
 
   const current = workspace.markup.get(effective.uri)!.passages.find(p => p.passage === effective)!;
