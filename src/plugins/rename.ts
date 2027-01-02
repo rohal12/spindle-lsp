@@ -330,9 +330,7 @@ function preserveEntryPassage(
     }
     return;
   }
-  const declarations = workspace.passages.getPassages('StoryData')
-    .filter(passage => workspace.includesStoryData(passage.uri));
-  const effective = declarations.at(-1);
+  const effective = workspace.getEffectiveAuthoredPassage('StoryData');
   if (!effective) {
     if (oldName !== 'Start') return;
     const declaration = workspace.passages.getPassages(oldName).filter(passage => inScope(passage.uri)).at(-1)!;
@@ -354,6 +352,8 @@ function preserveEntryPassage(
   }
 
   // Keep valid fallback declarations in sync if the effective entry moves.
+  const declarations = workspace.passages.getPassages('StoryData').filter(passage =>
+    workspace.includesStoryData(passage.uri) && workspace.passages.getStoryDataText(passage) !== undefined);
   const byPassage = new Map<Passage, PassageMarkup>();
   for (const uri of new Set(declarations.map(declaration => declaration.uri))) {
     for (const passage of workspace.markup.get(uri)!.passages) byPassage.set(passage.passage, passage);

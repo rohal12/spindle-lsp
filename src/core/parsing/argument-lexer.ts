@@ -1,5 +1,5 @@
 /** Configured schema classification; Spindle owns all argument boundaries. */
-import { readQuoted, splitArgs } from '@rohal12/spindle/tooling';
+import { parseDeclarations, readQuoted, splitArgs } from '@rohal12/spindle/tooling';
 
 export enum ArgType {
   String,
@@ -36,6 +36,16 @@ export function lexArguments(source: string): Arg[] {
   });
 }
 
+function isNumberArgument(text: string): boolean {
+  if (text !== '' && !Number.isNaN(Number(text))) return true;
+  if (!/^[+-]?(?:\d|\.\d)/.test(text)) return false;
+  // Use Spindle's static initializer analysis for JavaScript source spellings
+  // such as numeric separators and signed radix literals.
+  const prefix = '$value = ';
+  const [value] = parseDeclarations(prefix + text).declarations;
+  return value?.schema?.type === 'number' && value.valueEnd === prefix.length + text.length;
+}
+
 /** Values that cannot be known statically defer to the runtime, without evaluating code. */
 export function classifyArgument(text: string, start = 0): Arg {
   const base = { text, start, end: start + text.length };
@@ -44,7 +54,7 @@ export function classifyArgument(text: string, start = 0): Arg {
   if (text === 'undefined') return { ...base, type: ArgType.Undefined };
   if (text === 'true' || text === 'false') return { ...base, type: ArgType.Boolean };
   if (text === 'NaN') return { ...base, type: ArgType.NaN };
-  if (text !== '' && !Number.isNaN(Number(text))) return { ...base, type: ArgType.Number };
+  if (isNumberArgument(text)) return { ...base, type: ArgType.Number };
   if (/^[$_@%]\w+(?:\.\w+)*$/.test(text)) {
     return { ...base, type: ArgType.Variable, sigil: text[0] as Arg['sigil'], path: text.slice(1).split('.') };
   }

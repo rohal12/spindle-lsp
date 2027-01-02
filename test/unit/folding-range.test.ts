@@ -41,6 +41,14 @@ describe('computeFoldingRanges', () => {
     expect(ifRange!.endLine).toBe(3);
   });
 
+  it.each(['\n', '\r\n'])('ends a character fold at the closing tag before %j (#765)', eol => {
+    const ws = createWorkspace({ name: 'test.tw', content: [':: Start', '{if true}', 'Hello', '{/if}', ''].join(eol) });
+    try {
+      const ranges = computeFoldingRanges('file:///test.tw', ws, false);
+      expect(ranges.filter(range => range.kind === undefined)).toEqual([{ startLine: 1, endLine: 3, endCharacter: 5 }]);
+    } finally { ws.dispose(); }
+  });
+
   it('folds a multiline block widget invocation, but not inline widgets', () => {
     const ws = createWorkspace({
       name: 'test.tw',

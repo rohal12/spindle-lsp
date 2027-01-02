@@ -240,7 +240,7 @@ export function getSignatureHelp(
         parameters: paramLabels.map(p => ({ label: p })),
       }],
       activeSignature: 0,
-      activeParameter: argument,
+      activeParameter: Math.min(argument, paramLabels.length - 1),
     };
   }
 
