@@ -118,6 +118,9 @@ export class WorkspaceModel extends EventEmitter {
   private compilerProject?: CompilerProject;
   private compilerSources?: ReadonlyMap<string, 'story' | 'script'>;
   get compilerStart(): string | undefined { return this.compilerProject?.startPassage; }
+  compilerTrim(uri: string): boolean | undefined {
+    return this.isDraft(uri) ? undefined : this.compilerProject?.trim;
+  }
   private liveMedia?: NonNullable<CompilerProject['media']>;
   private mediaDirty = true;
   private mediaKey?: string;
@@ -565,7 +568,7 @@ export class WorkspaceModel extends EventEmitter {
     this.mediaDirty ||= this.isCompilerStorySource(uri);
     const text = this.documents.getText(uri);
     if (text !== undefined && !this.isMacroSource(uri) && !this.isCompilerHtmlSource(uri)) {
-      this.passages.rebuild(uri, text, this.tagAliases, this.usesTwee2(uri));
+      this.passages.rebuild(uri, text, this.tagAliases, this.usesTwee2(uri), this.compilerTrim(uri));
     } else {
       this.passages.remove(uri);
     }

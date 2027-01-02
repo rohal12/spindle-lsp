@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { join } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { readFileSync as readFixture } from 'node:fs';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
 import { formatDocument } from '../../src/plugins/format.js';
+import * as formatting from '../../src/plugins/format.js';
 import { checkFiles, checkProject, checkFormatting, formatFiles } from '../../src/mcp/server.js';
 
 const fixturesDir = join(import.meta.dirname, '..', 'fixtures');
@@ -125,6 +126,31 @@ describe('MCP spindle_format_check', () => {
 
   afterEach(() => {
     rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('keeps completed writes and discards formatting that finishes after cancellation (#772)', async () => {
+    writeFileSync(join(tmpDir, 'package.json'), '{}');
+    const files = ['a.tw', 'b.tw', 'c.tw'].map(file => join(tmpDir, file));
+    const source = '::   Start\n';
+    for (const file of files) writeFileSync(file, source);
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<string>();
+    const format = vi.spyOn(formatting, 'formatDocument')
+      .mockResolvedValueOnce(':: Start\n')
+      .mockImplementationOnce(() => { started.resolve(); return finish.promise; });
+    try {
+      const batch = formatFiles('*.tw', tmpDir, controller.signal);
+      const cancelled = expect(batch).rejects.toThrow('cancelled batch');
+      await started.promise;
+      controller.abort(new Error('cancelled batch'));
+      finish.resolve(':: Start\n');
+      await cancelled;
+      expect(format).toHaveBeenCalledTimes(2);
+      expect(files.map(file => readFileSync(file, 'utf8'))).toEqual([':: Start\n', source, source]);
+    } finally {
+      format.mockRestore();
+    }
   });
 
   it('identifies unformatted files', async () => {

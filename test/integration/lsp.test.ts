@@ -1665,6 +1665,45 @@ describe('Integration: LSP server over stdio', () => {
       .toBe(moved.replace(':: Unrelated', '$missing = 0\n:: Unrelated'));
   });
 
+  it('refreshes a saved quick fix for a closed macro config and versions edits for an open one (#770)', async () => {
+    const story = ':: StoryVariables\n:: Start\n{sparkle}\n';
+    const config = 'spindle.config.json';
+    const dir = makeTempWorkspace({ 'story.tw': story, [config]: '{"macros":{}}' });
+    const session = await startLsp(dir, {}, { workspace: { applyEdit: true, workspaceEdit: { documentChanges: true } } });
+    const uri = uriFor(dir, 'story.tw');
+    const configUri = uriFor(dir, config);
+    await didOpen(session, uri, story);
+    const [diagnostic] = await session.waitForDiagnostics(uri, hasCode('SP100'));
+    const quickFix = async () => {
+      const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+      });
+      return actions.find(action => action.title === `Add 'sparkle' to ${config}`);
+    };
+    const offered = await quickFix();
+    expect(offered?.command).toBeDefined();
+    expect(offered?.edit).toBeUndefined();
+
+    const updated = '{"unrelated":true,"macros":{}}';
+    writeFileSync(join(dir, config), updated);
+    await watchedFileChanged(session, configUri, 2);
+    const applyEdit = vi.fn((_params: { edit: WorkspaceEdit }) => ({ applied: true }));
+    session.conn.onRequest('workspace/applyEdit', applyEdit);
+    await session.conn.sendRequest('workspace/executeCommand', offered!.command);
+    expect(applyEdit).toHaveBeenCalledTimes(1);
+    const [{ edit }] = applyEdit.mock.calls[0];
+    const doc = TextDocument.create(configUri, 'json', 1, updated);
+    const result = TextDocument.applyEdits(doc, edit.changes![configUri]);
+    expect(JSON.parse(result)).toEqual({ unrelated: true, macros: { sparkle: expect.any(Object) } });
+
+    await didOpen(session, configUri, updated, 'json');
+    const open = await quickFix();
+    expect(open?.command).toBeUndefined();
+    expect(open?.edit?.documentChanges).toEqual([
+      { textDocument: { uri: configUri, version: 1 }, edits: edit.changes![configUri] },
+    ]);
+  });
+
   it('recomputes a literal quick fix after its closed declaration passage moves (#766)', async () => {
     const story = ':: Start\n{$missing}\n';
     const defaults = ':: StoryVariables\n$other = 0\n';

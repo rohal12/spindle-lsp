@@ -5,7 +5,7 @@ import { ErrorCodes, ResponseError } from 'vscode-languageserver';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { Passage, Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
-import { normalizeStoryData, readStoryData } from '../core/workspace/story-data.js';
+import { readStoryData } from '../core/workspace/story-data.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { workspaceEdit } from '../core/plugin/workspace-edit.js';
 import { lexJs, parseBoundVariable, parseCode, parseDeclarations, passagePieces, pieceOffset, type Piece, type BoundVariable } from '@rohal12/spindle/tooling';
@@ -325,7 +325,7 @@ function preserveEntryPassage(
   }
   const imported = workspace.getEffectiveImportedStoryData();
   if (imported !== undefined) {
-    if (oldName === (readStoryData(imported).start || 'Start')) {
+    if (oldName === (readStoryData(imported, false).start || 'Start')) {
       throw new RenameError('Cannot rename the starting passage selected by imported StoryData. Set startPassage in twee-ts.config.json along with the passage name, or update the imported story’s entry metadata.');
     }
     return;
@@ -352,7 +352,7 @@ function preserveEntryPassage(
   }
 
   const current = workspace.markup.get(effective.uri)!.passages.find(p => p.passage === effective)!;
-  const entry = renameEntryMetadata(current);
+  const entry = renameEntryMetadata(current, workspace.passages.getStoryDataText(effective));
   if (!entry) {
     throw new RenameError('Cannot preserve the entry passage: StoryData must contain a valid JSON object.').at(effective.uri, effective.nameRange);
   }
@@ -370,21 +370,28 @@ function preserveEntryPassage(
   }
   for (const declaration of declarations) {
     const passage = byPassage.get(declaration)!;
-    const metadata = declaration === effective ? entry : renameEntryMetadata(passage);
+    const metadata = declaration === effective ? entry : renameEntryMetadata(passage, workspace.passages.getStoryDataText(declaration));
     if (!metadata?.validStart || metadata.start !== oldName) continue;
 
     for (const range of metadata.values) addEdit(declaration.uri, range, JSON.stringify(newName));
     if (!metadata.values.length) {
-      const index = passage.content.indexOf('{') + 1;
+      const index = metadata.objectStart + 1;
       addEdit(declaration.uri, passage.range(index, index), `"start":${JSON.stringify(newName)}${Object.keys(metadata.data).length ? ',' : ''}`);
     }
   }
 }
 
-function renameEntryMetadata(passage: PassageMarkup) {
+function renameEntryMetadata(passage: PassageMarkup, body: string | undefined) {
+  if (body === undefined) return undefined;
   try {
-    const data: Record<string, unknown> = JSON.parse(normalizeStoryData(passage.content));
+    const data: Record<string, unknown> = JSON.parse(body);
     if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+
+    // The editor can extend this passage past a header the compiler rejected.
+    // Map the compiler's JSON object into the editor's LF-normalized body.
+    const objectText = body.trim();
+    const objectStart = passage.content.indexOf('{');
+    if (objectStart < 0 || !passage.content.startsWith(objectText, objectStart)) return undefined;
 
     // Use the lexer to locate top-level fields, including repeated keys and
     // escaped spellings that would be lost in the decoded JSON object.
@@ -393,7 +400,7 @@ function renameEntryMetadata(passage: PassageMarkup) {
     let entryFields = 0;
     let nullValue: Range | undefined;
     const values: Range[] = [];
-    lexJs(passage.content, {
+    lexJs(objectText, {
       code(ch) {
         if (ch === '{' || ch === '[') depth++;
         if (ch === '}' || ch === ']') depth--;
@@ -402,15 +409,17 @@ function renameEntryMetadata(passage: PassageMarkup) {
       literal(text, index) {
         if (depth !== 1 || !text.startsWith('"')) return;
         const end = index + text.length;
-        const colon = /^\s*:\s*/.exec(passage.content.slice(end));
+        const colon = /^\s*:\s*/.exec(objectText.slice(end));
         if (colon) {
           startValue = isEntryField(JSON.parse(text));
           if (!startValue) return;
           entryFields++;
           const offset = end + colon[0].length;
-          if (passage.content.startsWith('null', offset)) nullValue = passage.range(offset, offset + 4);
+          if (objectText.startsWith('null', offset)) {
+            nullValue = passage.range(objectStart + offset, objectStart + offset + 4);
+          }
         } else if (startValue) {
-          values.push(passage.range(index, end));
+          values.push(passage.range(objectStart + index, objectStart + end));
         }
       },
     });
@@ -418,8 +427,9 @@ function renameEntryMetadata(passage: PassageMarkup) {
     if (singleNull) values.push(singleNull);
     return {
       data,
+      objectStart,
       values,
-      start: readStoryData(passage.content).start || 'Start',
+      start: readStoryData(body, false).start || 'Start',
       validStart: !!singleNull || !Object.entries(data).some(([key, value]) => isEntryField(key) && typeof value !== 'string'),
     };
   } catch {

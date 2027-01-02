@@ -83,6 +83,35 @@ describe('PlaySessions', () => {
     expect(r.observation).toMatchObject({ passage: 'Hall' });
   });
 
+  it.each(['boot', 'observation'])('releases the worker when cancellation arrives during %s (#771)', async stage => {
+    const { sessions, openPlaySession } = makeSessions({ max: 1 });
+    const controller = new AbortController();
+    const ready = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<never>();
+    const session: StubSession = {
+      closed: false,
+      goto: vi.fn(),
+      observe: vi.fn(() => { ready.resolve(); return pending.promise; }),
+      close: vi.fn(async () => { if (stage === 'observation') pending.reject(new Error('Worker closed')); }),
+    };
+    const boot = Promise.withResolvers<StubSession>();
+    openPlaySession.mockImplementationOnce(async () => {
+      if (stage === 'observation') return session;
+      ready.resolve();
+      return boot.promise;
+    });
+    const opening = sessions.start('s', undefined, controller.signal);
+    const cancelled = expect(opening).rejects.toThrow('cancelled start');
+    await ready.promise;
+    controller.abort(new Error('cancelled start'));
+    if (stage === 'boot') boot.resolve(session);
+    await cancelled;
+    expect(session.close).toHaveBeenCalledTimes(1);
+    expect(sessions.size).toBe(0);
+    const started = await sessions.start('s');
+    await sessions.stop(started.session);
+  });
+
   it('resolves a relative path against process.cwd()', async () => {
     const { sessions, resolveStoryHtml, openPlaySession } = makeSessions();
     await sessions.start('story.twee');

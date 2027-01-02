@@ -27,14 +27,14 @@ export class PassageIndex {
    * Parse all passage headers in the given document text and
    * store them, replacing any previous entries for this URI.
    */
-  rebuild(uri: string, text: string, aliases?: TagAliases, twee2Compat = false): void {
+  rebuild(uri: string, text: string, aliases?: TagAliases, twee2Compat = false, trim?: boolean): void {
     // Remove old entries for this URI
     this.byUri.delete(uri);
     this.sortedUris = null;
 
     const lines = splitLines(text);
     const passages: Passage[] = [];
-    const compiled = twee2Compat ? parseCompilerTwee(text, true).passages : undefined;
+    const compiled = twee2Compat ? parseCompilerTwee(text, true, trim).passages : undefined;
     const legacy = compiled && new Map(compiled
       .map(passage => [(passage.source?.line ?? 0) - 1, passage]));
 
@@ -82,7 +82,7 @@ export class PassageIndex {
       if (metadata.length > 0) {
         // Keep the editor's tolerant headers, but only compiler-accepted
         // StoryData can supply metadata to the project.
-        const bodies = new Map((compiled ?? parseCompilerTwee(text).passages)
+        const bodies = new Map((compiled ?? parseCompilerTwee(text, false, trim).passages)
           .filter(passage => passage.name === 'StoryData').map(passage => [passage.source?.line, passage.text]));
         for (const passage of metadata) {
           const body = bodies.get(passage.headerEnd.start.line + 1);

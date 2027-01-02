@@ -10,8 +10,8 @@ import { computeRename } from '../../src/plugins/rename.js';
 const uri = 'file:///story.tw';
 const models: WorkspaceModel[] = [];
 afterEach(() => models.splice(0).forEach(model => model.dispose()));
-function workspace(text: string) {
-  const model = new WorkspaceModel();
+function workspace(text: string, trim?: boolean) {
+  const model = new WorkspaceModel({ compilerProject: { root: '/', inputs: [], trim } });
   models.push(model);
   model.initialize(new Map([[uri, text]]));
   return model;
@@ -71,4 +71,23 @@ it('retains the compiler rejection of passage-body FEFF and interior non-JSON wh
     expect(computeDiagnostics(uri, model).map(d => d.code)).toContain('SP003');
     expect(() => computeRename(uri, { line: 2, character: 4 }, 'Hall', model)).toThrow('valid JSON object');
   }
+});
+
+it('uses the indexed compiler body when preserving an entry with trim disabled (#769)', () => {
+  const text = ':: StoryData\n\u00a0{"format":"Spindle","start":"Hall"}\n:: Start\nHello\n:: Hall\nHall\n';
+  const model = workspace(text, false);
+  expect(() => computeRename(uri, { line: 4, character: 4 }, 'Lobby', model)).toThrow('valid JSON object');
+  model.documents.update(uri, text.replace('\u00a0', ' '));
+  const edits = computeRename(uri, { line: 4, character: 4 }, 'Lobby', model).get(uri)!;
+  expect(edits).toContainEqual(expect.objectContaining({ newText: '"Lobby"' }));
+});
+
+it('only edits entry fields inside the compiler-accepted StoryData body', () => {
+  const text = ':: Hall\nHello\n:: StoryData\n {"start":"Hall"}\n::\n{"start":"Hall"}\n';
+  const model = workspace(text, false);
+  const doc = TextDocument.create(uri, 'twee', 1, text);
+  const edits = computeRename(uri, { line: 0, character: 4 }, 'Lobby', model).get(uri)!;
+  expect(TextDocument.applyEdits(doc, edits)).toBe(
+    ':: Lobby\nHello\n:: StoryData\n {"start":"Lobby"}\n::\n{"start":"Hall"}\n',
+  );
 });

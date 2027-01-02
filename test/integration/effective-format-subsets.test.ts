@@ -2059,6 +2059,23 @@ it.each([' \t', '\u00a0', '\u0085'])('protects foreign literals across CLI and M
   } finally { await client.close(); }
 });
 
+it('reports invalid StoryData and enables formatting with compiler trim disabled (#769)', async () => {
+  const file = join(directory, 'story.tw');
+  const source = ':: StoryTitle\nTrim example\n:: StoryData\n'
+    + '\u00a0{"ifid":"7E95B777-0E72-4603-AA57-049388D05756","format":"SugarCube","start":"Hall"}\n'
+    + '::   Start\nHello\n:: Hall\nHall\n';
+  writeFileSync(file, source);
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources: ['story.tw'], trim: false }));
+  const builder = new StoryBuilder();
+  for (const passage of parseTwee(source, { trim: false }).passages) builder.add(passage, []);
+  expect(builder.build().twine2).toMatchObject({ format: '', start: '' });
+
+  const result = cli('check', '--format', 'json');
+  expect(result.status, result.stderr + result.stdout).toBe(1);
+  expect(JSON.parse(result.stdout).files[0].diagnostics).toContainEqual(expect.objectContaining({ code: 'SP003' }));
+  expect(await checkFormatting('story.tw', directory)).toEqual({ needsFormatting: ['story.tw'], alreadyFormatted: [] });
+});
+
 it.each(['cli', 'mcp', 'api'].flatMap(entrypoint =>
   ['a.tw', 'chapters/*.tw', 'chapters'].flatMap(selector =>
     [false, true].map(foreign => ({ entrypoint, selector, foreign }))),

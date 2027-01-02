@@ -59,10 +59,11 @@ export function registerPlayTools(server: McpServer, sessions: PlaySessions): vo
         .describe('Path to compiled .html, a .twee/.tw file, a glob or a project directory'),
       passage: z.string().optional().describe('Passage to go to after boot'),
     },
-    args =>
+    (args, { signal }) =>
       guarded(async () => {
-        const started = await sessions.start(args.story, args.passage);
+        const started = await sessions.start(args.story, args.passage, signal);
         try {
+          signal.throwIfAborted();
           const data = toJsonSafe(started);
           const header = [
             `Session: ${started.session}`,

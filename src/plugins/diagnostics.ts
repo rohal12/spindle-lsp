@@ -401,8 +401,10 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
   const sources = new Map(documents.flatMap(doc => doc.passages.map(passage => [passage.passage, passage] as const)));
   // The compiler normalizes passage bodies before decoding special passages.
   // Match by header line so repeated declarations keep their source identity.
-  const parsed = new Map(documents.map(doc => [doc, new Map(parseCompilerTwee(doc.text, workspace.usesTwee2(doc.uri))
-    .passages.map(passage => [passage.source?.line, passage]))]));
+  const parsed = new Map(documents.map(doc => [doc, new Map(
+    parseCompilerTwee(doc.text, workspace.usesTwee2(doc.uri), workspace.compilerTrim(doc.uri))
+      .passages.map(passage => [passage.source?.line, passage]),
+  )]));
   // Decoding errors survive replacement: the compiler reads each source,
   // then keeps the last declaration's metadata in its original story slot.
   for (const source of workspace.passages.getAllPassages()) {

@@ -5,9 +5,9 @@ import { withoutCr } from '../text.js';
 
 const compiler = createCompilerRequire(import.meta.url);
 
-export function parseCompilerTwee(text: string, twee2Compat = false) {
+export function parseCompilerTwee(text: string, twee2Compat = false, trim?: boolean) {
   const { parseTwee } = compiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
-  return parseTwee(text, { twee2Compat });
+  return parseTwee(text, { twee2Compat, trim });
 }
 
 /** A new header can split the body or stop the compiler at a malformed header. */
