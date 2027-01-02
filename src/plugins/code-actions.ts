@@ -811,14 +811,16 @@ export const codeActionsPlugin: SpindlePlugin = {
           const { title, kind } = action;
           const command: Command = { title, command: APPLY_CODE_ACTION, arguments: [uri, action.diagnostics![0], title] };
           if (!literals) return command;
-          // A cross-file declaration without a document version needs fresh
-          // coordinates when the user accepts it.
-          const recheckDeclaration = ctx.canApplyEdit && action.diagnostics![0].data?.kind === 'undeclared-variable'
-            && action.edits.some(edit => edit.uri !== uri && ctx.documentVersion?.(edit.uri) == null);
+          // Refresh coordinates for closed files when the user accepts the fix.
+          const diagnosticKind = action.diagnostics![0].data?.kind;
+          const recheckTarget = ctx.canApplyEdit && action.edits.some(edit => edit.uri !== uri && (
+            (diagnosticKind === 'undeclared-variable' && ctx.documentVersion?.(edit.uri) == null)
+            || (diagnosticKind === 'unknown-macro' && !action.createFile && !ctx.openDocument?.(edit.uri))
+          ));
           return {
             title, kind,
             diagnostics: [originals.get(action.requestedDiagnostic ?? action.diagnostics![0])!],
-            ...(action.deferred || recheckDeclaration ? { command } : { edit: codeActionEdit(action, ctx.documentVersion) }),
+            ...(action.deferred || recheckTarget ? { command } : { edit: codeActionEdit(action, ctx.documentVersion) }),
           };
         });
       };

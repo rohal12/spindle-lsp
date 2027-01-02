@@ -1,5 +1,6 @@
 import { writeFormattedFile } from '../core/workspace/regular-files.js';
 import { pathToFileURL } from 'node:url';
+import { setImmediate } from 'node:timers/promises';
 import { resolveInputTargets, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
 import { formattingSourcePath, type CompilerProject } from '../core/workspace/compiler-project.js';
 
@@ -140,7 +141,7 @@ class FormattingFileError extends Error {
  * Format the files matching `pattern` in place (the `spindle_format` tool),
  * unless they belong to a story in another format.
  */
-export async function formatFiles(pattern: string | undefined, cwd: string = process.cwd()): Promise<FormatResult> {
+export async function formatFiles(pattern: string | undefined, cwd: string = process.cwd(), signal?: AbortSignal): Promise<FormatResult> {
   const output: FormatResult = { formatted: 0, unchanged: 0, files: [] };
   try {
     const notes = await visitFormattedFiles(pattern, cwd, (filePath, text, result, selectedPath) => {
@@ -151,7 +152,7 @@ export async function formatFiles(pattern: string | undefined, cwd: string = pro
       } else {
         output.unchanged++;
       }
-    });
+    }, signal);
     return { ...output, ...notes };
   } catch (error) {
     if (output.formatted === 0 || !(error instanceof FormattingFileError)) throw error;
@@ -177,12 +178,13 @@ export interface FormatCheckResult {
 export async function checkFormatting(
   pattern: string | undefined,
   cwd: string = process.cwd(),
+  signal?: AbortSignal,
 ): Promise<FormatCheckResult> {
   const needsFormatting: string[] = [];
   const alreadyFormatted: string[] = [];
   const notes = await visitFormattedFiles(pattern, cwd, (_filePath, text, result, selectedPath) => {
     (result !== text ? needsFormatting : alreadyFormatted).push(relativeTo(cwd, selectedPath));
-  });
+  }, signal);
 
   return { needsFormatting, alreadyFormatted, ...notes };
 }
@@ -192,9 +194,12 @@ async function visitFormattedFiles(
   pattern: string | undefined,
   cwd: string,
   visit: (filePath: string, text: string, formatted: string, selectedPath: string) => void,
+  signal?: AbortSignal,
 ): Promise<{ skipped?: string; warning?: string }> {
+  signal?.throwIfAborted();
   const { selected, project } = await resolveInputTargets(pattern === undefined ? [] : [pattern], cwd, true);
   if (selected.size === 0) return {};
+  signal?.throwIfAborted();
   const { texts, context: { format, target, isBlock, tagAliases }, skippedLegacy } = await readFormattingBatch(selected, project, cwd);
   if (!format.isSpindle) return { skipped: skippedFormatNote(format) };
   const warning = target.supported ? undefined : unsupportedVersionMessage(target);
@@ -202,10 +207,16 @@ async function visitFormattedFiles(
   for (const [filePath, selectedPath] of selected) {
     const text = texts.get(filePath);
     if (text === undefined) continue;
+    // A data-only formatter can finish within one turn. Let stdio deliver
+    // cancellation before starting another file in the batch.
+    if (signal) await setImmediate(undefined, { signal });
     try {
       const prettierPath = formattingSourcePath(filePath, selectedPath, project.compilerProject);
-      visit(filePath, text, await formatDocument(text, { filePath: prettierPath, isBlock, tagAliases }), selectedPath);
+      const formatted = await formatDocument(text, { filePath: prettierPath, isBlock, tagAliases });
+      signal?.throwIfAborted();
+      visit(filePath, text, formatted, selectedPath);
     } catch (error) {
+      signal?.throwIfAborted();
       throw new FormattingFileError(filePath, selectedPath, cwd, error);
     }
   }
@@ -258,8 +269,8 @@ export async function startMcpServer(version: string): Promise<void> {
       name,
       description,
       { path: z.string().optional().describe('Path or glob. Defaults to project story sources.') },
-      async args => {
-        const output = await run(args.path);
+      async (args, { signal }) => {
+        const output = await run(args.path, undefined, signal);
         return {
           ...('failure' in output && output.failure && { isError: true }),
           content: [{ type: 'text' as const, text: JSON.stringify(output, null, 2) }],

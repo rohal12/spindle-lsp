@@ -36,12 +36,12 @@ function isSpindleFormatName(name: string): boolean {
 }
 
 /**
- * The compiler's effective `format` for a StoryData passage, trimmed.
+ * The compiler's effective `format` for a parsed StoryData body, trimmed.
  * Undefined if the content is not a JSON object or the compiler reads no
  * nonblank format. Repeated fields and nulls follow the compiler's decoder.
  */
 export function readStoryDataFormat(content: string | undefined): string | undefined {
-  return content === undefined ? undefined : readStoryData(content).format.trim() || undefined;
+  return content === undefined ? undefined : readStoryData(content, false).format.trim() || undefined;
 }
 
 /**
@@ -51,7 +51,7 @@ export function readStoryDataFormat(content: string | undefined): string | undef
  */
 export function readStoryDataFormatVersion(content: string | undefined): string | undefined {
   if (content === undefined) return undefined;
-  const metadata = readStoryData(content);
+  const metadata = readStoryData(content, false);
   if (metadata.format.trim() && !isSpindleFormatName(metadata.format)) {
     return undefined;
   }

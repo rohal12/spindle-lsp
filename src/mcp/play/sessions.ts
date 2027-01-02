@@ -167,7 +167,12 @@ export class PlaySessions {
   async start(
     storyPath: string,
     passage?: string,
+    signal?: AbortSignal,
   ): Promise<{ session: string; observation: Observation; notes: string[] }> {
+    const checkStart = () => {
+      signal?.throwIfAborted();
+      if (this.closing) throw shuttingDown();
+    };
     if (!this.trustedHostCode) {
       throw new Error(
         'spindle_play requires host-code trust: stories can read/write host files, access environment ' +
@@ -175,7 +180,7 @@ export class PlaySessions {
         'SPINDLE_LSP_TRUSTED_PLAY=1 in the MCP server environment and restart it.',
       );
     }
-    if (this.closing) throw shuttingDown();
+    checkStart();
     this.prune();
     if (this.entries.size + this.starting >= this.max) {
       throw new Error(`too many open play sessions (${this.max}); stop one with spindle_play_stop`);
@@ -183,23 +188,30 @@ export class PlaySessions {
     this.starting++;
     try {
       const play = await this.load();
-      if (this.closing) throw shuttingDown();
+      checkStart();
       const path = resolve(process.cwd(), storyPath);
       const { html, documentUrl, notes: storyNotes } = await play.resolveStoryHtml({ path });
+      checkStart();
       const notes = [...storyNotes, ...await runtimeNote(path, play.version)];
-      if (this.closing) throw shuttingDown();
+      checkStart();
       // Forward the host authorization checked before loading/compiling.
       // Older supported runtimes ignore the extra option.
       const sessionOptions = { html, trusted: this.trustedHostCode, ...(documentUrl === undefined ? {} : { documentUrl }) };
       const session = await play.openPlaySession(sessionOptions);
+      let closingSession: Promise<void> | undefined;
+      const close = () => closingSession ??= session.close().catch(() => {});
+      signal?.addEventListener('abort', close, { once: true });
       let observation: Observation;
       try {
-        if (this.closing) throw shuttingDown();
+        checkStart();
         observation = passage === undefined ? await session.observe() : await session.goto(passage);
-        if (this.closing) throw shuttingDown();
+        checkStart();
       } catch (error) {
-        await session.close().catch(() => {});
+        await close();
+        signal?.throwIfAborted();
         throw error;
+      } finally {
+        signal?.removeEventListener('abort', close);
       }
       const id = this.newId();
       this.entries.set(id, { session, timer: this.armTimer(id), pending: Promise.resolve() });

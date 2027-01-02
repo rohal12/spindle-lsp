@@ -51,9 +51,10 @@ interface McpMessage {
   result?: Record<string, unknown> & { tools?: { name: string }[] };
 }
 /** The `mcp` subcommand over stdio: newline-delimited JSON-RPC, initialized. */
-async function mcpProcess(executable: string, trust = '1') {
+async function mcpProcess(executable: string, trust = '1', cwd?: string) {
   const child = spawn(process.execPath, [executable, 'mcp'], {
     stdio: ['pipe', 'pipe', 'pipe'],
+    cwd,
     env: { ...process.env, SPINDLE_LSP_TRUSTED_PLAY: trust },
   });
   const pending = new Map<number, (message: McpMessage) => void>();
@@ -70,7 +71,8 @@ async function mcpProcess(executable: string, trust = '1') {
     child.once('exit', (code, signal) => resolve({ code, signal }));
   });
   let nextId = 1;
-  const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  const send = (...messages: object[]) => child.stdin.write(messages.map(message =>
+    `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`).join(''));
   const request = (method: string, params: object) =>
     new Promise<McpMessage>(resolve => {
       const id = nextId++;
@@ -79,7 +81,14 @@ async function mcpProcess(executable: string, trust = '1') {
     });
   await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
   send({ method: 'notifications/initialized' });
-  return { child, request, exited };
+  const sendCancelledCall = (name: string, args: object) => {
+    const id = nextId++;
+    send(
+      { id, method: 'tools/call', params: { name, arguments: args } },
+      { method: 'notifications/cancelled', params: { requestId: id } },
+    );
+  };
+  return { child, request, exited, sendCancelledCall };
 }
 /** Resolve with how the process exited, or reject when it is still running after `ms`. */
 function exitWithin(exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>, ms: number) {
@@ -288,6 +297,36 @@ describe('B76-dist: the executable built by `npm run build`', () => {
       ]);
     } finally {
       child.kill();
+    }
+  });
+  it('keeps play capacity available after eight cancelled starts on the same connection (#771)', async () => {
+    const { child, request, sendCancelledCall } = await mcpProcess(dist.executable);
+    try {
+      for (let i = 0; i < 8; i++) sendCancelledCall('spindle_play_start', { story: playFixture });
+      const { result } = await request('tools/call', { name: 'spindle_play_start', arguments: { story: playFixture } });
+      expect(result?.isError, JSON.stringify(result)).toBeFalsy();
+      expect(result?.structuredContent).toMatchObject({ session: expect.any(String) });
+      const { session } = result!.structuredContent as { session: string };
+      const stopped = await request('tools/call', { name: 'spindle_play_stop', arguments: { session } });
+      expect(stopped.result?.isError).toBeFalsy();
+    } finally {
+      child.kill();
+    }
+  });
+  it('leaves the full formatting batch available after a cancelled stdio call (#772)', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'spindle-cancel-format-'));
+    writeFileSync(join(project, 'package.json'), '{}');
+    for (let i = 0; i < 12; i++) writeFileSync(join(project, `${i}.tw`), `::   Chapter ${i}\n`);
+    const { child, request, sendCancelledCall } = await mcpProcess(dist.executable, '0', project);
+    try {
+      sendCancelledCall('spindle_format', {});
+      const { result } = await request('tools/call', { name: 'spindle_format', arguments: {} });
+      expect(result?.isError, JSON.stringify(result)).toBeFalsy();
+      const content = result!.content as { text: string }[];
+      expect(JSON.parse(content[0].text)).toMatchObject({ formatted: 12, unchanged: 0 });
+    } finally {
+      child.kill();
+      rmSync(project, { recursive: true, force: true });
     }
   });
   for (const ending of ['SIGTERM', 'SIGINT', 'stdin close'] as const) {
