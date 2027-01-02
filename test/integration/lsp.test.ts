@@ -1665,6 +1665,45 @@ describe('Integration: LSP server over stdio', () => {
       .toBe(moved.replace(':: Unrelated', '$missing = 0\n:: Unrelated'));
   });
 
+  it('recomputes a literal quick fix after its closed declaration passage moves (#766)', async () => {
+    const story = ':: Start\n{$missing}\n';
+    const defaults = ':: StoryVariables\n$other = 0\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story, 'defaults.tw': defaults });
+    const session = await startLsp(dir, {}, { workspace: { applyEdit: true, workspaceEdit: { documentChanges: true } } });
+    const uri = uriFor(dir, 'story.tw');
+    const defaultsUri = uriFor(dir, 'defaults.tw');
+    await didOpen(session, uri, story);
+    const diagnostic = (await session.waitForDiagnostics(uri, hasCode('SP200'))).find(item => item.code === 'SP200')!;
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    const offered = actions.find(action => action.title === "Declare '$missing' in StoryVariables");
+    expect(offered?.command).toBeDefined();
+    expect(offered?.edit).toBeUndefined();
+
+    const applyEdit = vi.fn(({ edit }: { edit: WorkspaceEdit }) => {
+      expect(Object.keys(edit.changes!)).toEqual([defaultsUri]);
+      const text = readFileSync(join(dir, 'defaults.tw'), 'utf8');
+      const updated = TextDocument.applyEdits(TextDocument.create(defaultsUri, 'twee', 0, text), edit.changes![defaultsUri]);
+      writeFileSync(join(dir, 'defaults.tw'), updated);
+      return { applied: true };
+    });
+    session.conn.onRequest('workspace/applyEdit', applyEdit);
+    const moved = ':: Intro\nBefore\n' + defaults;
+    writeFileSync(join(dir, 'defaults.tw'), moved);
+    await session.conn.sendRequest('workspace/executeCommand', offered!.command);
+    expect(applyEdit).not.toHaveBeenCalled();
+
+    await watchedFileChanged(session, defaultsUri, 2);
+    await expect.poll(() => documentSymbolNames(session, defaultsUri)).toEqual(['Intro', 'StoryVariables']);
+    await session.conn.sendRequest('workspace/executeCommand', offered!.command);
+    expect(applyEdit).toHaveBeenCalledTimes(1);
+    expect(readFileSync(join(dir, 'defaults.tw'), 'utf8')).toBe(moved + '$missing = 0\n');
+    const mark = session.publishes.length;
+    await watchedFileChanged(session, defaultsUri, 2);
+    await session.waitForDiagnostics(uri, lacksCode('SP200'), mark);
+  });
+
   it.each([
     ['SP200', '$', 'StoryVariables', 'literal'],
     ['SP203', '%', 'StoryTransients', 'command'],
@@ -3492,6 +3531,40 @@ describe('Integration: LSP server over stdio', () => {
     await watchedFileChanged(session, uriFor(dir, config), 2);
     const missing = await session.waitForDiagnostics(uri, hasCode('SP004'), before);
     expect(missing).toContainEqual(expect.objectContaining({ code: 'SP004', message: expect.stringContaining('"Missing"') }));
+  });
+
+  it('renames the compiler entry when a later StoryData header was rejected (#763)', async () => {
+    const story = ':: StoryData\n{"start":"Begin"}\n:: Begin\nHello\n';
+    const rejected = ':: [invalid\n:: StoryData\n{"start":"Other"}\n:: Other\nHello\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'first.tw': story, 'later.tw': rejected });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'first.tw');
+    const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 2, character: 5 }, newName: 'Renamed',
+    });
+    expect(Object.keys(edit.changes!)).toEqual([uri]);
+    writeFileSync(join(dir, 'first.tw'), TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), edit.changes![uri]));
+    const { story: compiled } = await compile({ sources: [dir], outputMode: 'twee3' });
+    expect(compiled.twine2.start).toBe('Renamed');
+    expect(compiled.passages.map(passage => passage.name)).toContain('Renamed');
+  });
+
+  it.each([false, true])('preserves the implicit entry before a malformed header (with BOM: %s, #763)', async withBom => {
+    const bom = withBom ? '\uFEFF' : '';
+    const story = bom + ':: Start\nHello\n:: [invalid\n:: StoryData\n{"start":"Start"}\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 0, character: 5 + bom.length }, newName: 'Renamed',
+    });
+    const renamed = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), edit.changes![uri]);
+    expect(renamed.startsWith(bom + ':: StoryData')).toBe(true);
+    writeFileSync(join(dir, 'story.tw'), renamed);
+    const { story: compiled } = await compile({ sources: [dir], outputMode: 'twee3' });
+    expect(compiled.twine2.start).toBe('Renamed');
+    expect(compiled.passages).toContainEqual(expect.objectContaining({ name: 'Renamed', text: 'Hello' }));
   });
 
   it('protects imported startup metadata and compiler-owned names during rename (#503, #504)', async () => {

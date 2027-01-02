@@ -85,6 +85,28 @@ describe('CLI check command', () => {
     expect(parsed.files[0].diagnostics.length).toBeGreaterThan(0);
   });
 
+  it('accepts JavaScript numeric literal spellings in a configured number argument (#767)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spindle-cli-numeric-'));
+    try {
+      const file = join(dir, 'story.tw');
+      writeFileSync(join(dir, 'package.json'), '{}');
+      writeFileSync(join(dir, 'spindle.config.json'), JSON.stringify({
+        macros: { amount: { parameters: ['number'] }, label: { parameters: ['bareword'] } },
+      }));
+      const calls = ['1_000', '-0xff', '1.2e3_0', '1000', '"nonnumeric"'];
+      const lines = [':: StoryVariables', ':: Macros [script]',
+        'Story.defineMacro({name:"amount",merged:true,parameters:[{name:"value",type:"expression",required:true}],render(){return null;}});',
+        'Story.defineMacro({name:"label",merged:true,parameters:[{name:"value",type:"text",required:true}],render(){return null;}});',
+        ':: Start', '{label 1_000}', '{label -0xff}', ...calls.map(value => `{amount ${value}}`)];
+      writeFileSync(file, lines.join('\n'));
+      const { exitCode, output } = await captureStdout(() => runCheck(['--format', 'json', file]));
+      expect(exitCode).toBe(1);
+      expect(JSON.parse(output).files[0].diagnostics).toEqual([
+        expect.objectContaining({ code: 'SP109', range: expect.objectContaining({ start: expect.objectContaining({ line: lines.length - 1 }) }) }),
+      ]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('outputs valid SARIF with --format sarif', async () => {
     const errorFile = join(fixturesDir, 'errors.tw');
     const { output } = await captureStdout(() =>

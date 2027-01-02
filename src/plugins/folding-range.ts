@@ -45,7 +45,7 @@ export function computeFoldingRanges(uri: string, workspace: WorkspaceModel, lin
       const close = node.body?.close;
       if (node.token.type !== 'macro' || !close) continue;
       const startLine = passage.position(node.token.start).line;
-      const end = passage.position(close.end);
+      const end = passage.range(close.start, close.end).end;
       if (lineFoldingOnly) {
         const hasTrailingText = !/^[^\S\r\n]*(?:[\r\n]|$)/.test(passage.content.slice(close.end));
         const endLine = end.line - Number(hasTrailingText);

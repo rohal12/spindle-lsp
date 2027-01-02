@@ -144,6 +144,12 @@ describe('getSignatureHelp for widget arguments', () => {
     expect(activeParameter('[1, 2], ')).toBe(1);
     expect(activeParameter('$a + 1, ')).toBe(1);
   });
+
+  it('keeps the last declared widget parameter active for extra arguments (#764)', () => {
+    expect(activeParameter('1')).toBe(0);
+    expect(activeParameter('1 "second"')).toBe(1);
+    expect(activeParameter('1 "second" 3 ')).toBe(1);
+  });
 });
 
 describe('getSignatureHelp finds the enclosing macro', () => {
@@ -249,7 +255,8 @@ describe('getSignatureHelp in labels and attribute values (macros there are real
   });
 
   it('reads CRLF documents and astral characters before the cursor', () => {
-    const ws = createWorkspace(widgets, { name: 'test.tw', content: ':: Start\r\n\u{1F600} {counter 1,\r\n 2, ' });
+    const threeParams = { ...widgets, content: widgets.content.replace('@count @label}', '@count @label @extra}') };
+    const ws = createWorkspace(threeParams, { name: 'test.tw', content: ':: Start\r\n\u{1F600} {counter 1,\r\n 2, ' });
     const active = (line: number, character: number) => getSignatureHelp('file:///test.tw', { line, character }, ws)?.activeParameter;
     expect(active(1, 14)).toBe(1);
     expect(active(2, 2)).toBe(1);
@@ -338,8 +345,8 @@ describe('N-sig: active signature follows typed arguments; parameters are named'
     expect(r.activeParameter).toBe(1);
   });
 
-  it('N-sig-type-2: a number first argument skips the boolean alternative', () => {
-    const r = helpWith('{pick 5 ', alt);
+  it.each(['5', '1_000', '-0xff'])('N-sig-type-2: %s as the first argument skips the boolean alternative', number => {
+    const r = helpWith(`{pick ${number} `, alt);
     expect(names(r)).toEqual(['flag: number', "second: 'a'"]);
     expect(r.activeSignature).toBe(1);
     expect(r.activeParameter).toBe(1);

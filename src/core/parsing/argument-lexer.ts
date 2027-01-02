@@ -1,5 +1,5 @@
 /** Configured schema classification; Spindle owns all argument boundaries. */
-import { readQuoted, splitArgs } from '@rohal12/spindle/tooling';
+import { parseDeclarations, readQuoted, splitArgs } from '@rohal12/spindle/tooling';
 
 export enum ArgType {
   String,
@@ -20,6 +20,8 @@ export interface Arg {
   text: string;
   start: number;
   end: number;
+  /** A bareword spelling that also parses as a JavaScript number. */
+  numericLiteral?: boolean;
   /** Variable sigil: $, _, @, or % */
   sigil?: '$' | '_' | '@' | '%';
   /** Dot-access path segments, e.g. $player.health -> ["player", "health"] */
@@ -34,6 +36,15 @@ export function lexArguments(source: string): Arg[] {
     from = start + text.length;
     return classifyArgument(text, start);
   });
+}
+
+function isNumericLiteral(text: string): boolean {
+  if (!/^[+-]?(?:\d|\.\d)/.test(text)) return false;
+  // Use Spindle's static initializer analysis for JavaScript source spellings
+  // such as numeric separators and signed radix literals.
+  const prefix = '$value = ';
+  const [value] = parseDeclarations(prefix + text).declarations;
+  return value?.schema?.type === 'number' && value.valueEnd === prefix.length + text.length;
 }
 
 /** Values that cannot be known statically defer to the runtime, without evaluating code. */
@@ -51,5 +62,7 @@ export function classifyArgument(text: string, start = 0): Arg {
   // These are configured schema types retained for legacy configuration.
   if (text.startsWith('[[') && text.endsWith(']]')) return { ...base, type: ArgType.Link };
   if (/^\[[<>]?img\[/i.test(text) && text.endsWith(']]')) return { ...base, type: ArgType.Image };
-  return { ...base, type: /^[-\w]+$/.test(text) ? ArgType.Bareword : ArgType.Expression };
+  const numericLiteral = isNumericLiteral(text);
+  if (/^[-\w]+$/.test(text)) return { ...base, type: ArgType.Bareword, ...(numericLiteral && { numericLiteral }) };
+  return { ...base, type: numericLiteral ? ArgType.Number : ArgType.Expression };
 }

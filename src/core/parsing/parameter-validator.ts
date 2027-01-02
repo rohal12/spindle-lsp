@@ -100,7 +100,7 @@ const parameterTypes: ParameterType[] = [
   {
     name: ['number'],
     validate(arg) {
-      return arg.type === ArgType.Number ? null : new TypeError('Argument is not a number');
+      return arg.type === ArgType.Number || arg.numericLiteral ? null : new TypeError('Argument is not a number');
     },
   },
   {

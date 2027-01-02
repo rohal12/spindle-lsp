@@ -811,10 +811,14 @@ export const codeActionsPlugin: SpindlePlugin = {
           const { title, kind } = action;
           const command: Command = { title, command: APPLY_CODE_ACTION, arguments: [uri, action.diagnostics![0], title] };
           if (!literals) return command;
+          // A cross-file declaration without a document version needs fresh
+          // coordinates when the user accepts it.
+          const recheckDeclaration = ctx.canApplyEdit && action.diagnostics![0].data?.kind === 'undeclared-variable'
+            && action.edits.some(edit => edit.uri !== uri && ctx.documentVersion?.(edit.uri) == null);
           return {
             title, kind,
             diagnostics: [originals.get(action.requestedDiagnostic ?? action.diagnostics![0])!],
-            ...(action.deferred ? { command } : { edit: codeActionEdit(action, ctx.documentVersion) }),
+            ...(action.deferred || recheckDeclaration ? { command } : { edit: codeActionEdit(action, ctx.documentVersion) }),
           };
         });
       };
