@@ -81,3 +81,13 @@ it('uses the indexed compiler body when preserving an entry with trim disabled (
   const edits = computeRename(uri, { line: 4, character: 4 }, 'Lobby', model).get(uri)!;
   expect(edits).toContainEqual(expect.objectContaining({ newText: '"Lobby"' }));
 });
+
+it('only edits entry fields inside the compiler-accepted StoryData body', () => {
+  const text = ':: Hall\nHello\n:: StoryData\n {"start":"Hall"}\n::\n{"start":"Hall"}\n';
+  const model = workspace(text, false);
+  const doc = TextDocument.create(uri, 'twee', 1, text);
+  const edits = computeRename(uri, { line: 0, character: 4 }, 'Lobby', model).get(uri)!;
+  expect(TextDocument.applyEdits(doc, edits)).toBe(
+    ':: Lobby\nHello\n:: StoryData\n {"start":"Lobby"}\n::\n{"start":"Hall"}\n',
+  );
+});
